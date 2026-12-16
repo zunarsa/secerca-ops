@@ -8,6 +8,20 @@
       "when": 1794229013334,
       "tag": "0000_initial_schema",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1794229013335,
+      "tag": "0001_users_email_lower_unique",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1794229013336,
+      "tag": "0002_transaction_version",
+      "breakpoints": true
     }
   ]
 }

@@ -1,0 +1,32 @@
+# Copy to `.dev.vars` for local Pages runtime (`pnpm dev`).
+# `.dev.vars` is gitignored. NEVER commit real values.
+#
+# For production these are Cloudflare Pages environment variables / secrets,
+# not this file.
+
+# --- Supabase (server-side only) -------------------------------------------
+# Project URL, e.g. https://abcdefghijklmnop.supabase.co
+SUPABASE_URL=
+
+# service_role key. SERVER ONLY — must never reach browser code.
+# Cloudflare: mark as a Secret, do not add as plaintext variable.
+SUPABASE_SERVICE_ROLE_KEY=
+
+# Private Storage bucket for expense receipts
+SUPABASE_STORAGE_BUCKET=expense-receipts
+
+# supabase_storage | google_drive
+RECEIPT_STORAGE_MODE=supabase_storage
+
+# --- Database --------------------------------------------------------------
+# Local dev only. In production the Pages Function uses the HYPERDRIVE binding
+# and this variable is ignored (see functions/api/[[path]].ts).
+# Use the secerca_app role, never the service_role key or the postgres superuser.
+DATABASE_URL=postgresql://secerca_app:CHANGE_ME@db.<project-ref>.supabase.co:5432/postgres
+
+# --- Optional: Google Drive receipt bridge ---------------------------------
+# Only needed if RECEIPT_STORAGE_MODE=google_drive or old Drive receipts must
+# stay readable. Local `wrangler pages dev` does not simulate secret sniffing,
+# so these must be real values here to test that path.
+DRIVE_APPS_SCRIPT_URL=
+DRIVE_HMAC_SECRET=

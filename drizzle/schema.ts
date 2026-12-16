@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   boolean,
   index,
@@ -27,7 +28,7 @@ export const users = pgTable("users", {
   createdAt: instant("createdAt").defaultNow().notNull(),
   updatedAt: instant("updatedAt").defaultNow().$onUpdate(() => new Date()).notNull(),
   lastSignedIn: instant("lastSignedIn").defaultNow().notNull(),
-}, table => [uniqueIndex("users_openId_unique").on(table.openId)]);
+}, table => [uniqueIndex("users_openId_unique").on(table.openId), uniqueIndex("users_email_lower_unique").on(sql`lower(${table.email})`)]);
 
 export const branches = pgTable("branches", {
   id: serial("id").primaryKey(),
@@ -109,6 +110,7 @@ export const dailyTransactions = pgTable("daily_transactions", {
   id: serial("id").primaryKey(),
   branchId: integer("branchId").notNull().references(() => branches.id, { onDelete: "cascade" }),
   transactionDate: varchar("transactionDate", { length: 10 }).notNull(),
+  version: integer("version").default(1).notNull(),
   cash: numeric("cash", { precision: 14, scale: 2 }).default("0").notNull(),
   qris: numeric("qris", { precision: 14, scale: 2 }).default("0").notNull(),
   ovo: numeric("ovo", { precision: 14, scale: 2 }).default("0").notNull(),

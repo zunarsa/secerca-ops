@@ -1,0 +1,106 @@
+import { TRPCError } from "@trpc/server";
+import { and, eq, isNull, sql } from "drizzle-orm";
+import { z } from "zod";
+import { randomUUID } from "node:crypto";
+import { branches, employeeBranches, employees, localCredentials, localSessions, users } from "../drizzle/schema";
+import { permissions } from "./_core/context";
+import { hashPassword } from "./_core/password";
+import { protectedProcedure, router } from "./_core/trpc";
+
+const id = z.number().int().positive();
+const email = z.string().trim().email().max(320).transform(v => v.toLowerCase());
+const role = z.enum(["manager", "shift_lead", "barista"]);
+const grants = z.array(z.enum(permissions));
+const password = z.string().min(8).max(128);
+const admin = (ctx: { user: { role: string }; access: { authorized: boolean } }) => {
+  if (!ctx.access.authorized || ctx.user.role !== "admin") throw new TRPCError({ code: "FORBIDDEN" });
+};
+const fields = { name: z.string().trim().min(1).max(160), email, phone: z.string().max(50).nullable().optional(), role, permissions: grants, branchIds: z.array(id), allBranches: z.boolean() };
+const scopeValid = (all: boolean, ids: number[]) => { if (!all && !ids.length) throw new TRPCError({ code: "BAD_REQUEST", message: "Select at least one branch" }); };
+
+// Drizzle wraps the PostgreSQL error in a cause; only translate known email indexes.
+function emailConflict(error: unknown): never {
+  let current: unknown = error;
+  const seen = new Set<unknown>();
+  while (current && typeof current === "object" && !seen.has(current)) {
+    seen.add(current);
+    const e = current as { code?: unknown; constraint?: unknown; cause?: unknown };
+    if (e.code === "23505" && (e.constraint === "users_email_lower_unique" || e.constraint === "employees_email_unique")) {
+      throw new TRPCError({ code: "CONFLICT", message: "Email already in use", cause: error });
+    }
+    current = e.cause;
+  }
+  throw error;
+}
+
+export const employeesRouter = router({
+  list: protectedProcedure.query(async ({ ctx }) => {
+    admin(ctx);
+    const rows = await ctx.db.select({ employee: employees, branchName: branches.name }).from(employees).leftJoin(branches, eq(employees.branchId, branches.id)).where(isNull(employees.deletedAt));
+    const links = await ctx.db.select().from(employeeBranches);
+    return rows.map(({ employee, branchName }) => ({ ...employee, branchName, branchIds: [...new Set([...links.filter(l => l.employeeId === employee.id).map(l => l.branchId), ...(employee.branchId ? [employee.branchId] : [])])] }));
+  }),
+  create: protectedProcedure.input(z.object({ ...fields, password }).strict()).mutation(async ({ ctx, input }) => {
+    admin(ctx); scopeValid(input.allBranches, input.branchIds);
+    return ctx.db.transaction(async tx => {
+      const existing = await tx.select({ id: users.id }).from(users).where(sql`lower(${users.email}) = ${input.email}`).limit(1);
+      if (existing.length) throw new TRPCError({ code: "CONFLICT", message: "Email already in use" });
+      const [employee] = await tx.insert(employees).values({ name: input.name, email: input.email, phone: input.phone ?? null, role: input.role, permissions: JSON.stringify(input.permissions), allBranches: input.allBranches, branchId: input.allBranches ? null : input.branchIds[0] }).returning();
+      if (!input.allBranches) await tx.insert(employeeBranches).values([...new Set(input.branchIds)].map(branchId => ({ employeeId: employee.id, branchId })));
+      const [user] = await tx.insert(users).values({ openId: randomUUID(), email: input.email, name: input.name, role: "user", loginMethod: "local" }).returning();
+      await tx.insert(localCredentials).values({ userId: user.id, passwordHash: hashPassword(input.password) });
+      return employee;
+    }).catch(emailConflict);
+  }),
+  update: protectedProcedure.input(z.object(fields).partial().extend({ id, newPassword: password.optional(), active: z.boolean().optional() }).strict()).mutation(async ({ ctx, input }) => {
+    admin(ctx);
+    return ctx.db.transaction(async tx => {
+      const [employee] = await tx.select().from(employees).where(and(eq(employees.id, input.id), isNull(employees.deletedAt))).for("update");
+      if (!employee) throw new TRPCError({ code: "NOT_FOUND" });
+      const linked = await tx.select().from(users).where(sql`lower(${users.email}) = ${employee.email.toLowerCase()}`).for("update");
+      if (linked.length !== 1 || linked[0].role !== "user" || linked[0].id === ctx.user.id) throw new TRPCError({ code: "FORBIDDEN", message: "Account identity is ambiguous or protected" });
+      const user = linked[0];
+      if (input.email && input.email !== employee.email.toLowerCase()) {
+        const conflicts = await tx.select({ id: users.id }).from(users).where(sql`lower(${users.email}) = ${input.email}`).limit(1);
+        if (conflicts.length) throw new TRPCError({ code: "CONFLICT" });
+      }
+      const links = await tx.select().from(employeeBranches).where(eq(employeeBranches.employeeId, employee.id));
+      const ids = input.branchIds ?? [...new Set([...links.map(l => l.branchId), ...(employee.branchId ? [employee.branchId] : [])])];
+      const all = input.allBranches ?? employee.allBranches;
+      scopeValid(all, ids);
+      const [updated] = await tx.update(employees).set({ name: input.name, email: input.email, phone: input.phone, role: input.role, active: input.active, permissions: input.permissions && JSON.stringify(input.permissions), allBranches: all, branchId: all ? null : ids[0] }).where(eq(employees.id, employee.id)).returning();
+      if (input.branchIds !== undefined || input.allBranches !== undefined) {
+        await tx.delete(employeeBranches).where(eq(employeeBranches.employeeId, employee.id));
+        if (!all) await tx.insert(employeeBranches).values([...new Set(ids)].map(branchId => ({ employeeId: employee.id, branchId })));
+      }
+      if (input.name !== undefined || input.email !== undefined) await tx.update(users).set({ name: input.name, email: input.email }).where(eq(users.id, user.id));
+      if (input.newPassword) await tx.insert(localCredentials).values({ userId: user.id, passwordHash: hashPassword(input.newPassword) }).onConflictDoUpdate({ target: localCredentials.userId, set: { passwordHash: hashPassword(input.newPassword) } });
+      if (input.newPassword || input.email !== undefined || input.active === false) await tx.delete(localSessions).where(eq(localSessions.userId, user.id));
+      return updated;
+    }).catch(emailConflict);
+  }),
+  delete: protectedProcedure.input(z.object({ id }).strict()).mutation(async ({ ctx, input }) => {
+    admin(ctx);
+    return ctx.db.transaction(async tx => {
+      const [employee] = await tx.select().from(employees).where(and(eq(employees.id, input.id), isNull(employees.deletedAt))).for("update");
+      if (!employee) throw new TRPCError({ code: "NOT_FOUND" });
+      const linked = await tx.select().from(users).where(sql`lower(${users.email}) = ${employee.email.toLowerCase()}`).for("update");
+      if (linked.length !== 1 || linked[0].role !== "user" || linked[0].id === ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
+      await tx.delete(localSessions).where(eq(localSessions.userId, linked[0].id));
+      await tx.delete(localCredentials).where(eq(localCredentials.userId, linked[0].id));
+      await tx.update(employees).set({ active: false, deletedAt: new Date() }).where(eq(employees.id, employee.id));
+      return { success: true };
+    });
+  }),
+});
+
+export const accountRouter = router({
+  updateOwnName: protectedProcedure.input(z.object({ name: z.string().trim().min(2).max(160) }).strict()).mutation(async ({ ctx, input }) => {
+    if (!ctx.access.authorized) throw new TRPCError({ code: "FORBIDDEN" });
+    await ctx.db.transaction(async tx => {
+      await tx.update(users).set({ name: input.name }).where(eq(users.id, ctx.user.id));
+      if (ctx.access.employeeId !== null) await tx.update(employees).set({ name: input.name }).where(eq(employees.id, ctx.access.employeeId));
+    });
+    return { success: true };
+  }),
+});

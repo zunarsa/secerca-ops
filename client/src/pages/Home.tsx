@@ -1,4 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { emptyDraft, refreshDraft } from "./transactionDraft";
+import { skipToken } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import { toast } from "sonner";
 import { Activity, ArrowRight, Banknote, CalendarDays, Check, ChevronDown, CircleDollarSign, Clock3, Coffee, FileImage, FileSpreadsheet, LayoutDashboard, LogOut, Menu, Package, PanelLeftClose, PanelLeftOpen, Pencil, Plus, ReceiptText, RefreshCw, Settings, ShieldCheck, Store, Trash2, Users, WalletCards, X } from "lucide-react";
@@ -9,7 +11,7 @@ import { downloadGroupedXlsx, downloadRowsXlsx, downloadWorkbookXlsx } from "@/l
 import { buildStockOpnameWideSheet, stockOpnameDates } from "@/lib/stockOpnameWideFormat";
 import { ExcelRangeExport } from "@/components/ExcelRangeExport";
 import { isValidDateRange, monthDateRange, monthLabel } from "@/lib/dashboardDateRange";
-import { base64ToBytes, readBlobPartAsBase64, RECEIPT_UPLOAD_CHUNK_BYTES } from "@/lib/receiptTransfer";
+import { readBlobPartAsBase64 } from "@/lib/receiptTransfer";
 import { calculateStockOut, sortStockOpnameItems } from "../../../shared/stockOpname";
 
 const MODULES = [
@@ -397,7 +399,7 @@ function InventoryPage({ date, branchId, branches, invalidate, onDirtyChange }: 
   useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
   useEffect(() => { if (branchId) setLocalBranch(branchId); else if (!localBranch && branches[0]) setLocalBranch(branches[0].id); }, [branchId, branches, localBranch]);
   useEffect(() => { setDrafts({}); setDirtyItems({}); setExpectedVersions({}); setConflictedItems({}); setEditingItemId(null); setEditingName(""); setEditingDescription(""); setEditingUnit("pcs"); }, [date, localBranch]);
-  const query = trpc.ops.inventory.list.useQuery({ date, branchId: localBranch }, { enabled: Boolean(localBranch), refetchInterval: 5_000, refetchOnWindowFocus: true });
+  const query = trpc.ops.inventory.list.useQuery(localBranch ? { date, branchId: localBranch } : skipToken, { refetchInterval: 5_000, refetchOnWindowFocus: true });
   useEffect(() => {
     if (!query.data) return;
     setDrafts(current => {
@@ -532,12 +534,31 @@ function InventoryPage({ date, branchId, branches, invalidate, onDirtyChange }: 
 function TransactionsPage({ date, branchId, branches, invalidate }: { date: string; branchId?: number; branches: Array<{id:number;name:string}>; invalidate: () => Promise<void> }) {
   const utils = trpc.useUtils();
   const [localBranch, setLocalBranch] = useState<number | undefined>(branchId || branches[0]?.id);
-  const [form, setForm] = useState({ cash: "", qris: "", ovo: "", shopeePay: "", gopay: "", orderCount: "", note: "" });
+  const [draft, setDraft] = useState(emptyDraft);
+  const [conflict, setConflict] = useState(false);
+  const [draftKey, setDraftKey] = useState("");
+  const currentKey = `${localBranch ?? ""}:${date}`;
+  const form = draft.form;
+  const setForm = (update: (value: typeof form) => typeof form) => setDraft(value => ({ ...value, form: update(value.form), dirty: true }));
   useEffect(() => { if (branchId) setLocalBranch(branchId); else if (!localBranch && branches[0]) setLocalBranch(branches[0].id); }, [branchId, branches, localBranch]);
   const query = trpc.ops.transactions.list.useQuery({ date, branchId: localBranch }, { enabled: Boolean(localBranch), refetchInterval: 15_000 });
   const record = query.data?.[0];
-  useEffect(() => { if (record) setForm({ cash: String(record.cash), qris: String(record.qris), ovo: String(record.ovo), shopeePay: String(record.shopeePay), gopay: String(record.gopay), orderCount: String(record.orderCount), note: record.note || "" }); else setForm({ cash: "", qris: "", ovo: "", shopeePay: "", gopay: "", orderCount: "", note: "" }); }, [record?.id, record?.cash, record?.qris, record?.ovo, record?.shopeePay, record?.gopay, record?.orderCount, record?.note]);
-  const save = trpc.ops.transactions.save.useMutation({ onSuccess: async () => { toast.success("Laporan transaksi harian tersimpan"); await invalidate(); }, onError: error => toast.error(error.message) });
+  useEffect(() => { setDraft(emptyDraft()); setConflict(false); setDraftKey(currentKey); }, [currentKey]);
+  useEffect(() => {
+    if (!query.isSuccess) return;
+    setDraft(value => refreshDraft(value, record ? { version: record.version, cash: String(record.cash), qris: String(record.qris), ovo: String(record.ovo), shopeePay: String(record.shopeePay), gopay: String(record.gopay), orderCount: String(record.orderCount), note: record.note || "" } : null));
+  }, [query.data, query.isSuccess, date, localBranch]);
+  const save = trpc.ops.transactions.save.useMutation({ onSuccess: async row => { setDraft(value => ({ ...value, expectedVersion: row.version, dirty: true })); setConflict(false); toast.success("Laporan transaksi harian tersimpan"); await invalidate(); }, onError: error => { if (error.data?.code === "CONFLICT") setConflict(true); toast.error(error.message); } });
+  const submitTransaction = (input: { branchId: number; date: string; cash: number; qris: number; ovo: number; shopeePay: number; gopay: number; orderCount: number; note: string }) => { if (!conflict && draftKey === currentKey && query.isSuccess && !save.isPending) save.mutate({ ...input, expectedVersion: draft.expectedVersion }); };
+  const saveTransaction = { mutate: submitTransaction };
+  const reloadTransaction = async () => {
+    if (!window.confirm("Muat data terbaru dan buang draft lokal?")) return;
+    const result = await query.refetch();
+    if (!result.isSuccess) { toast.error("Gagal memuat data terbaru"); return; }
+    const row = result.data?.[0];
+    setDraft(refreshDraft(emptyDraft(), row ? { version: row.version, cash: String(row.cash), qris: String(row.qris), ovo: String(row.ovo), shopeePay: String(row.shopeePay), gopay: String(row.gopay), orderCount: String(row.orderCount), note: row.note || "" } : null));
+    setConflict(false);
+  };
   if (!localBranch) return <><SectionTitle eyebrow="Penutupan kas" title="Transaksi harian" detail="Pilih cabang untuk mencatat total pembayaran."/><Empty title="Belum ada cabang" detail="Tambahkan cabang pada menu Cabang sebelum mencatat transaksi."/></>;
   if (query.isLoading) return <PageLoading/>;
   const total = [form.cash, form.qris, form.ovo, form.shopeePay, form.gopay].reduce((sum, value) => sum + amountInput(value), 0);
@@ -562,7 +583,8 @@ function TransactionsPage({ date, branchId, branches, invalidate }: { date: stri
     toast.success("Excel transaksi berhasil diunduh.");
   };
   return <><SectionTitle eyebrow="Penutupan kas" title="Transaksi harian" detail={`${shortDate(date)} · ${branches.find(item => item.id === localBranch)?.name || "Cabang"}`} action={<ExcelRangeExport defaultDate={date} onExport={exportXlsxRange}/>}/>
-    <div className="grid gap-5 xl:grid-cols-[1.2fr_.8fr]"><Panel className="p-5 sm:p-6"><div className="mb-5 flex items-center justify-between"><div><h2 className="font-serif text-xl font-semibold">Rincian pembayaran</h2><p className="mt-1 text-xs text-[#858b81]">Masukkan total per metode untuk laporan penutupan.</p></div>{branches.length > 1 && !branchId && <select className={`${inputClass} w-auto min-w-[145px]`} value={localBranch} onChange={event => setLocalBranch(Number(event.target.value))}>{branches.map(branch => <option key={branch.id} value={branch.id}>{branch.name}</option>)}</select>}</div><form onSubmit={event => { event.preventDefault(); save.mutate({ branchId: localBranch!, date, cash: amountInput(form.cash), qris: amountInput(form.qris), ovo: amountInput(form.ovo), shopeePay: amountInput(form.shopeePay), gopay: amountInput(form.gopay), orderCount: amountInput(form.orderCount), note: form.note }); }}><div className="grid gap-4 sm:grid-cols-2">{fields.map(field => <Field key={field.key} label={field.label}><div className="relative"><span className="absolute left-3 top-1/2 -translate-y-1/2 text-[#9a9b92]">{field.icon}</span><input type="number" min="0" step="1" className={`${inputClass} pl-10`} value={form[field.key]} onChange={event => setForm(value => ({ ...value, [field.key]: event.target.value }))} placeholder="0"/></div></Field>)}<Field label="Jumlah pesanan"><input type="number" min="0" step="1" className={inputClass} value={form.orderCount} onChange={event => setForm(value => ({ ...value, orderCount: event.target.value }))} placeholder="0"/></Field><Field label="Catatan penutupan" className="sm:col-span-2"><textarea className={`${inputClass} min-h-20`} value={form.note} onChange={event => setForm(value => ({ ...value, note: event.target.value }))} placeholder="Catatan untuk shift berikutnya…"/></Field></div><div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[#eeeae2] pt-4"><div><div className="text-xs text-[#8a8e85]">Total penerimaan</div><div className="font-serif text-2xl font-semibold text-[#1F5658]">{money(total)}</div></div><PrimaryButton type="submit" disabled={save.isPending}><Check size={15}/> Simpan laporan</PrimaryButton></div></form></Panel><Panel className="p-5 sm:p-6"><div className="mb-4 text-[11px] font-bold uppercase tracking-[.15em] text-[#9c8061]">Riwayat harian</div>{query.data?.length ? <div className="space-y-3">{query.data.map(row => <div key={row.id} className="rounded-xl border border-[#efebe3] p-4"><div className="flex items-start justify-between gap-3"><div><div className="font-semibold text-[#436B6D]">{row.branchName}</div><div className="mt-1 text-xs text-[#898e85]">{shortDate(row.transactionDate)} · {row.orderCount} pesanan</div></div><div className="text-right font-semibold text-[#356B6D]">{money([row.cash,row.qris,row.ovo,row.shopeePay,row.gopay].reduce((sum,value) => sum + Number(value || 0),0))}</div></div><div className="mt-3 flex flex-wrap gap-2 text-[10px] text-[#7d847a]">{fields.map(field => <span key={field.key} className="rounded-lg bg-[#f6f4ee] px-2 py-1">{field.label}: {money(row[field.key])}</span>)}</div></div>)}</div> : <Empty title="Belum ada transaksi hari ini" detail="Laporan akan muncul setelah penutupan kas disimpan."/>}</Panel></div>
+    {conflict && <div role="alert" className="mb-4 text-sm text-red-700">Data server berubah. Draft lokal tetap utuh. <button type="button" className="underline" onClick={() => void reloadTransaction()}>Muat versi terbaru</button></div>}
+    <div className="grid gap-5 xl:grid-cols-[1.2fr_.8fr]"><Panel className="p-5 sm:p-6"><div className="mb-5 flex items-center justify-between"><div><h2 className="font-serif text-xl font-semibold">Rincian pembayaran</h2><p className="mt-1 text-xs text-[#858b81]">Masukkan total per metode untuk laporan penutupan.</p></div>{branches.length > 1 && !branchId && <select className={`${inputClass} w-auto min-w-[145px]`} value={localBranch} onChange={event => setLocalBranch(Number(event.target.value))}>{branches.map(branch => <option key={branch.id} value={branch.id}>{branch.name}</option>)}</select>}</div><form onSubmit={event => { event.preventDefault(); saveTransaction.mutate({ branchId: localBranch!, date, cash: amountInput(form.cash), qris: amountInput(form.qris), ovo: amountInput(form.ovo), shopeePay: amountInput(form.shopeePay), gopay: amountInput(form.gopay), orderCount: amountInput(form.orderCount), note: form.note }); }}><div className="grid gap-4 sm:grid-cols-2">{fields.map(field => <Field key={field.key} label={field.label}><div className="relative"><span className="absolute left-3 top-1/2 -translate-y-1/2 text-[#9a9b92]">{field.icon}</span><input type="number" min="0" step="1" className={`${inputClass} pl-10`} value={form[field.key]} onChange={event => setForm(value => ({ ...value, [field.key]: event.target.value }))} placeholder="0"/></div></Field>)}<Field label="Jumlah pesanan"><input type="number" min="0" step="1" className={inputClass} value={form.orderCount} onChange={event => setForm(value => ({ ...value, orderCount: event.target.value }))} placeholder="0"/></Field><Field label="Catatan penutupan" className="sm:col-span-2"><textarea className={`${inputClass} min-h-20`} value={form.note} onChange={event => setForm(value => ({ ...value, note: event.target.value }))} placeholder="Catatan untuk shift berikutnya…"/></Field></div><div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[#eeeae2] pt-4"><div><div className="text-xs text-[#8a8e85]">Total penerimaan</div><div className="font-serif text-2xl font-semibold text-[#1F5658]">{money(total)}</div></div><PrimaryButton type="submit" disabled={save.isPending}><Check size={15}/> Simpan laporan</PrimaryButton></div></form></Panel><Panel className="p-5 sm:p-6"><div className="mb-4 text-[11px] font-bold uppercase tracking-[.15em] text-[#9c8061]">Riwayat harian</div>{query.data?.length ? <div className="space-y-3">{query.data.map(row => <div key={row.id} className="rounded-xl border border-[#efebe3] p-4"><div className="flex items-start justify-between gap-3"><div><div className="font-semibold text-[#436B6D]">{row.branchName}</div><div className="mt-1 text-xs text-[#898e85]">{shortDate(row.transactionDate)} · {row.orderCount} pesanan</div></div><div className="text-right font-semibold text-[#356B6D]">{money([row.cash,row.qris,row.ovo,row.shopeePay,row.gopay].reduce((sum,value) => sum + Number(value || 0),0))}</div></div><div className="mt-3 flex flex-wrap gap-2 text-[10px] text-[#7d847a]">{fields.map(field => <span key={field.key} className="rounded-lg bg-[#f6f4ee] px-2 py-1">{field.label}: {money(row[field.key])}</span>)}</div></div>)}</div> : <Empty title="Belum ada transaksi hari ini" detail="Laporan akan muncul setelah penutupan kas disimpan."/>}</Panel></div>
   </>;
 }
 
@@ -571,48 +593,11 @@ function ExpensesPage({ date, branchId, branches, allowGeneral, invalidate }: { 
   const [form, setForm] = useState({ category: "Bahan baku", description: "", amount: "", vendor: "", branchId: branchId ? String(branchId) : "" });
   const [file, setFile] = useState<File | null>(null);
   const [receiptId, setReceiptId] = useState<number | null>(null);
-  const [receiptDownload, setReceiptDownload] = useState<{ id: number; url: string; name: string; mimeType: string } | null>(null);
-  const [receiptError, setReceiptError] = useState("");
-  const [uploading, setUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState(0);
   useEffect(() => { if (branchId) setForm(value => ({ ...value, branchId: String(branchId) })); }, [branchId]);
   const query = trpc.ops.expenses.list.useQuery({ date, branchId }, { refetchInterval: 15_000 });
   const receiptStorage = trpc.ops.expenses.receiptStorageInfo.useQuery(undefined, { retry: false });
   const receiptQuery = trpc.ops.expenses.receiptUrl.useQuery({ id: receiptId || 0 }, { enabled: Boolean(receiptId) });
-  const create = trpc.ops.expenses.create.useMutation({ onSuccess: async () => { toast.success("Pengeluaran dan bukti tersimpan"); setForm(value => ({ ...value, description: "", amount: "", vendor: "" })); setFile(null); setUploadProgress(0); await invalidate(); }, onError: error => toast.error(error.message) });
-  const uploadStart = trpc.ops.expenses.receiptUploadStart.useMutation();
-  const uploadChunk = trpc.ops.expenses.receiptUploadChunk.useMutation();
-
-  useEffect(() => {
-    const descriptor = receiptQuery.data?.drive;
-    if (!receiptId || !descriptor) return;
-    let active = true;
-    setReceiptError("");
-    void (async () => {
-      const parts: ArrayBuffer[] = [];
-      let offset = 0;
-      while (offset < descriptor.size) {
-        const chunk = await utils.ops.expenses.receiptDownloadChunk.fetch({ id: receiptId, offset });
-        if (!active) return;
-        if (chunk.offset !== offset || chunk.totalSize !== descriptor.size || !chunk.dataBase64) throw new Error("Urutan bagian nota tidak valid.");
-        const bytes = base64ToBytes(chunk.dataBase64);
-        if (!bytes.length || bytes.length > RECEIPT_UPLOAD_CHUNK_BYTES) throw new Error("Ukuran bagian nota tidak valid.");
-        const copy = new Uint8Array(bytes.length);
-        copy.set(bytes);
-        parts.push(copy.buffer);
-        offset += bytes.length;
-      }
-      if (offset !== descriptor.size) throw new Error("Ukuran nota yang diterima tidak cocok.");
-      const url = URL.createObjectURL(new Blob(parts, { type: descriptor.mimeType }));
-      if (active) setReceiptDownload({ id: receiptId, url, name: descriptor.name, mimeType: descriptor.mimeType });
-      else URL.revokeObjectURL(url);
-    })().catch(error => {
-      if (active) setReceiptError(error instanceof Error ? error.message : "Nota tidak dapat diunduh.");
-    });
-    return () => { active = false; };
-  }, [receiptId, receiptQuery.data, utils]);
-  useEffect(() => () => { if (receiptDownload?.url) URL.revokeObjectURL(receiptDownload.url); }, [receiptDownload]);
-
+  const create = trpc.ops.expenses.create.useMutation({ onSuccess: async () => { toast.success("Pengeluaran dan bukti tersimpan"); setForm(value => ({ ...value, description: "", amount: "", vendor: "" })); setFile(null); await invalidate(); }, onError: error => toast.error(error.message) });
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     const baseInput = {
@@ -630,44 +615,10 @@ function ExpensesPage({ date, branchId, branches, allowGeneral, invalidate }: { 
       if (!allowedTypes.includes(file.type as typeof allowedTypes[number])) { toast.error("Lampirkan foto JPG/PNG/WebP atau PDF."); return; }
       const mimeType = file.type as typeof allowedTypes[number];
       if (!receiptStorage.data) { toast.error("Informasi penyimpanan nota belum siap. Coba lagi sebentar."); return; }
-      if (receiptStorage.data.mode === "google_drive") {
-        setUploading(true);
-        setUploadProgress(0);
-        try {
-          let status = await uploadStart.mutateAsync({ name: file.name, mimeType, size: file.size, branchId: baseInput.branchId });
-          const uploadId = status.uploadId;
-          while (!status.complete && status.nextOffset < file.size) {
-            const offset = status.nextOffset;
-            const dataBase64 = await readBlobPartAsBase64(file, offset, receiptStorage.data.chunkBytes);
-            try {
-              status = await uploadChunk.mutateAsync({ uploadId, offset, dataBase64 });
-            } catch (uploadError) {
-              const recovered = await utils.ops.expenses.receiptUploadStatus.fetch({ uploadId });
-              if (recovered.nextOffset === offset && !recovered.complete) throw uploadError;
-              status = recovered;
-            }
-            setUploadProgress(Math.min(100, Math.round((status.nextOffset / file.size) * 100)));
-          }
-          if (!status.complete || !status.fileId) {
-            status = await utils.ops.expenses.receiptUploadStatus.fetch({ uploadId });
-          }
-          if (!status.complete || !status.fileId) throw new Error("Upload nota belum selesai. Coba simpan kembali.");
-          receiptInput = { receiptDriveFileId: status.fileId, receiptUploadId: uploadId, receiptSize: file.size, receiptName: file.name, receiptMimeType: mimeType };
-        } catch (error) {
-          toast.error(error instanceof Error ? error.message : "Upload nota ke Google Drive gagal.");
-          return;
-        } finally {
-          setUploading(false);
-        }
-        } else if (receiptStorage.data.mode === "supabase_storage") {
-        try {
-          receiptInput = { receiptBase64: await readBlobPartAsBase64(file, 0, file.size), receiptName: file.name, receiptMimeType: mimeType };
-        } catch (error) {
-          toast.error(error instanceof Error ? error.message : "File nota tidak dapat dibaca.");
-          return;
-        }
-      } else {
-        toast.error("Penyimpanan nota belum dikonfigurasi. Hubungi pengelola sebelum mengunggah bukti.");
+      try {
+        receiptInput = { receiptBase64: await readBlobPartAsBase64(file, 0, file.size), receiptName: file.name, receiptMimeType: mimeType };
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "File nota tidak dapat dibaca.");
         return;
       }
     }
@@ -702,15 +653,14 @@ function ExpensesPage({ date, branchId, branches, allowGeneral, invalidate }: { 
           {!branchId && branches.length > 1 && <Field label="Cabang"><select required={!allowGeneral} className={inputClass} value={form.branchId} onChange={event => setForm(value => ({ ...value, branchId: event.target.value }))}><option value="">{allowGeneral ? "Semua / umum" : "Pilih cabang"}</option>{branches.map(branch => <option key={branch.id} value={branch.id}>{branch.name}</option>)}</select></Field>}
           <Field label="Keterangan"><input className={inputClass} value={form.description} onChange={event => setForm(value => ({ ...value, description: event.target.value }))} placeholder="Contoh: Susu segar untuk operasional" required/></Field>
           <div className="grid gap-4 sm:grid-cols-2"><Field label="Jumlah (Rp)"><input type="number" min="1" step="1" className={inputClass} value={form.amount} onChange={event => setForm(value => ({ ...value, amount: event.target.value }))} placeholder="0" required/></Field><Field label="Pemasok (opsional)"><input className={inputClass} value={form.vendor} onChange={event => setForm(value => ({ ...value, vendor: event.target.value }))} placeholder="Nama toko / vendor"/></Field></div>
-          <label className="block cursor-pointer rounded-xl border border-dashed border-[#d8d7cc] bg-[#fbfaf6] p-4 transition hover:bg-[#f4f3ed]"><div className="flex items-center gap-3"><div className="grid h-10 w-10 place-items-center rounded-xl bg-[#eeeade] text-[#8b7657]"><FileImage size={18}/></div><div className="min-w-0 flex-1"><div className="text-sm font-semibold text-[#3C6769]">{file ? file.name : "Unggah foto nota atau invoice"}</div><div className="mt-1 text-[11px] text-[#8e9288]">JPG, PNG, WebP atau PDF · Maks. 6 MB {file && receiptStorage.data?.mode === "google_drive" ? "· dikirim aman per bagian" : ""}</div></div>{file && <button type="button" className="rounded-lg p-1 text-[#858b82] hover:bg-white" onClick={event => { event.preventDefault(); setFile(null); setUploadProgress(0); }}><X size={16}/></button>}</div><input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" className="hidden" onChange={event => { const selected = event.target.files?.[0]; if (!selected) return; if (selected.size > 6 * 1024 * 1024) { toast.error("Ukuran file maksimal 6 MB"); event.target.value = ""; return; } setFile(selected); setUploadProgress(0); }}/></label>
-          {uploading && <div className="text-xs text-[#4B7578]">Mengunggah nota ke Drive… {uploadProgress}%</div>}
-          <PrimaryButton type="submit" disabled={create.isPending || uploading}><Plus size={15}/>{uploading ? `Mengunggah ${uploadProgress}%…` : create.isPending ? "Menyimpan…" : "Simpan pengeluaran"}</PrimaryButton>
+          <label className="block cursor-pointer rounded-xl border border-dashed border-[#d8d7cc] bg-[#fbfaf6] p-4 transition hover:bg-[#f4f3ed]"><div className="flex items-center gap-3"><div className="grid h-10 w-10 place-items-center rounded-xl bg-[#eeeade] text-[#8b7657]"><FileImage size={18}/></div><div className="min-w-0 flex-1"><div className="text-sm font-semibold text-[#3C6769]">{file ? file.name : "Unggah foto nota atau invoice"}</div><div className="mt-1 text-[11px] text-[#8e9288]">JPG, PNG, WebP atau PDF · Maks. 6 MB</div></div>{file && <button type="button" className="rounded-lg p-1 text-[#858b82] hover:bg-white" onClick={event => { event.preventDefault(); setFile(null); }}><X size={16}/></button>}</div><input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" className="hidden" onChange={event => { const selected = event.target.files?.[0]; if (!selected) return; if (selected.size > 6 * 1024 * 1024) { toast.error("Ukuran file maksimal 6 MB"); event.target.value = ""; return; } setFile(selected); }}/></label>
+          <PrimaryButton type="submit" disabled={create.isPending}><Plus size={15}/>{create.isPending ? "Menyimpan…" : "Simpan pengeluaran"}</PrimaryButton>
         </form>
       </Panel>
       <Panel className="p-5 sm:p-6">
         <div className="mb-4 flex items-center justify-between"><div><h2 className="font-serif text-xl font-semibold">Catatan biaya</h2><p className="mt-1 text-xs text-[#858b81]">{query.data?.length || 0} item pada {shortDate(date)}</p></div></div>
-        {query.isLoading ? <PageLoading/> : query.data?.length ? <div className="space-y-3">{query.data.map(row => <div key={row.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-[#efebe3] p-4"><div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#f5eee4] text-[#9a7855]"><ReceiptText size={17}/></div><div className="min-w-[150px] flex-1"><div className="font-semibold text-[#41696B]">{row.description}</div><div className="mt-1 text-xs text-[#898e85]">{row.category}{row.vendor ? ` · ${row.vendor}` : ""}{row.branchName ? ` · ${row.branchName}` : ""}</div>{row.receiptName && <button className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-[#4B7A7C] hover:underline" onClick={() => { setReceiptId(row.id); setReceiptDownload(null); setReceiptError(""); }}><FileImage size={12}/>{row.receiptName} <ArrowRight size={11}/></button>}</div><div className="text-right"><div className="font-semibold tabular-nums text-[#356B6D]">{money(row.amount)}</div><div className="mt-1 text-[10px] text-[#999b91]">{shortDate(row.expenseDate)}</div></div></div>)}</div> : <Empty title="Belum ada pengeluaran" detail="Biaya dan bukti transaksi akan tercatat di sini."/>}
-        {receiptId && <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#EEF5F4] p-3 text-xs"><span className="text-[#4C7375]">{receiptError || (receiptQuery.isLoading || (receiptQuery.data?.drive && !receiptDownload) ? "Memuat bukti secara aman…" : receiptQuery.data?.unavailable ? "Bukti lama ini tidak tersedia di penyimpanan baru." : "Bukti siap dibuka melalui tautan aman.")}</span>{receiptQuery.data?.url && <a className="inline-flex items-center gap-1 font-semibold text-[#3C7779] underline" href={receiptQuery.data.url} target="_blank" rel="noreferrer">Buka bukti <ArrowRight size={12}/></a>}{receiptDownload?.id === receiptId && <><a className="inline-flex items-center gap-1 font-semibold text-[#3C7779] underline" href={receiptDownload.url} target="_blank" rel="noreferrer">Lihat bukti <ArrowRight size={12}/></a><a className="inline-flex items-center gap-1 font-semibold text-[#3C7779] underline" href={receiptDownload.url} download={receiptDownload.name}>Unduh</a></>}<button onClick={() => { setReceiptId(null); setReceiptDownload(null); setReceiptError(""); }} className="rounded-lg p-1 text-[#7d857c]"><X size={14}/></button></div>}
+        {query.isLoading ? <PageLoading/> : query.data?.length ? <div className="space-y-3">{query.data.map(row => <div key={row.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-[#efebe3] p-4"><div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#f5eee4] text-[#9a7855]"><ReceiptText size={17}/></div><div className="min-w-[150px] flex-1"><div className="font-semibold text-[#41696B]">{row.description}</div><div className="mt-1 text-xs text-[#898e85]">{row.category}{row.vendor ? ` · ${row.vendor}` : ""}{row.branchName ? ` · ${row.branchName}` : ""}</div>{row.receiptName && <button className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-[#4B7A7C] hover:underline" onClick={() => { setReceiptId(row.id); }}><FileImage size={12}/>{row.receiptName} <ArrowRight size={11}/></button>}</div><div className="text-right"><div className="font-semibold tabular-nums text-[#356B6D]">{money(row.amount)}</div><div className="mt-1 text-[10px] text-[#999b91]">{shortDate(row.expenseDate)}</div></div></div>)}</div> : <Empty title="Belum ada pengeluaran" detail="Biaya dan bukti transaksi akan tercatat di sini."/>}
+        {receiptId && <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#EEF5F4] p-3 text-xs"><span className="text-[#4C7375]">{receiptQuery.isError ? "Bukti tidak dapat dimuat." : receiptQuery.isLoading ? "Memuat bukti secara aman…" : receiptQuery.data?.unavailable ? "Bukti lama ini tidak tersedia di penyimpanan baru." : "Bukti siap dibuka melalui tautan aman."}</span>{receiptQuery.data?.url && <a className="inline-flex items-center gap-1 font-semibold text-[#3C7779] underline" href={receiptQuery.data.url} target="_blank" rel="noreferrer">Buka bukti <ArrowRight size={12}/></a>}<button onClick={() => setReceiptId(null)} className="rounded-lg p-1 text-[#7d857c]"><X size={14}/></button></div>}
       </Panel>
     </div>
   </>;
@@ -797,6 +747,10 @@ function EmployeesPage({ branches, allowAllBranches, canDeleteEmployees, invalid
     },
     onError: error => toast.error(error.message),
   });
+  const changeOwnPassword = trpc.auth.changeOwnLocalPassword.useMutation({
+    onSuccess: async () => { toast.success("Kata sandi lokal akun Anda sudah disimpan."); setOwnCurrentPassword(""); setOwnNewPassword(""); setConfirmOwnNewPassword(""); await ownPasswordStatus.refetch(); },
+    onError: error => toast.error(error.message),
+  });
   useEffect(() => {
     if (!allBranches && !selectedBranchIds.length && branches[0]) setSelectedBranchIds([branches[0].id]);
   }, [branches, allBranches, selectedBranchIds]);
@@ -831,10 +785,9 @@ function EmployeesPage({ branches, allowAllBranches, canDeleteEmployees, invalid
   const submitOwnPassword = (event: FormEvent) => {
     event.preventDefault();
     if (ownNewPassword !== confirmOwnNewPassword) { toast.error("Konfirmasi kata sandi tidak sama."); return; }
-    setOwnPassword.mutate({
-      currentPassword: ownPasswordStatus.data?.requiresCurrentPassword ? ownCurrentPassword : undefined,
-      newPassword: ownNewPassword,
-    });
+    if (!ownPasswordStatus.data) return;
+    if (ownPasswordStatus.data.hasLocalPassword) changeOwnPassword.mutate({ currentPassword: ownCurrentPassword, newPassword: ownNewPassword });
+    else setOwnPassword.mutate({ newPassword: ownNewPassword });
   };
   const submitCreate = (event: FormEvent) => {
     event.preventDefault();
@@ -861,10 +814,10 @@ function EmployeesPage({ branches, allowAllBranches, canDeleteEmployees, invalid
         <ShieldCheck size={19} className="text-[#71827F]"/>
       </div>
       <form onSubmit={submitOwnPassword} className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {ownPasswordStatus.data?.requiresCurrentPassword && <Field label="Kata sandi saat ini"><input type="password" className={inputClass} autoComplete="current-password" value={ownCurrentPassword} onChange={event => setOwnCurrentPassword(event.target.value)} required/></Field>}
+        {ownPasswordStatus.data?.hasLocalPassword && <Field label="Kata sandi saat ini"><input type="password" className={inputClass} autoComplete="current-password" value={ownCurrentPassword} onChange={event => setOwnCurrentPassword(event.target.value)} required/></Field>}
         <Field label="Kata sandi baru (min. 8 karakter)"><input type="password" className={inputClass} autoComplete="new-password" minLength={8} maxLength={128} value={ownNewPassword} onChange={event => setOwnNewPassword(event.target.value)} required/></Field>
         <Field label="Ulangi kata sandi baru"><input type="password" className={inputClass} autoComplete="new-password" minLength={8} maxLength={128} value={confirmOwnNewPassword} onChange={event => setConfirmOwnNewPassword(event.target.value)} required/></Field>
-        <div className="flex items-end"><PrimaryButton type="submit" disabled={setOwnPassword.isPending || ownPasswordStatus.isLoading}><ShieldCheck size={15}/>{setOwnPassword.isPending ? "Menyimpan…" : "Simpan kata sandi saya"}</PrimaryButton></div>
+        <div className="flex items-end"><PrimaryButton type="submit" disabled={setOwnPassword.isPending || changeOwnPassword.isPending || !ownPasswordStatus.data}><ShieldCheck size={15}/>{setOwnPassword.isPending || changeOwnPassword.isPending ? "Menyimpan…" : "Simpan kata sandi saya"}</PrimaryButton></div>
       </form>
     </Panel>
 
