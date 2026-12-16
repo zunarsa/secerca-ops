@@ -32,7 +32,7 @@ function setupDriveFolder() {
   const properties = PropertiesService.getScriptProperties();
   const existing = properties.getProperty(DRIVE_FOLDER_PROPERTY);
   if (existing) {
-    console.log("Secerca Ops Drive folder is already initialized.");
+    console.log("Secerca Ops Drive folder is already initialized: " + existing);
     return;
   }
   const response = driveApi_("post", "https://www.googleapis.com/drive/v3/files?fields=id", {
@@ -42,7 +42,22 @@ function setupDriveFolder() {
   const folder = parseDriveJson_(response);
   if (!folder.id) throw new Error("Drive folder could not be created.");
   properties.setProperty(DRIVE_FOLDER_PROPERTY, folder.id);
-  console.log("Secerca Ops private receipt folder is ready.");
+  console.log("Secerca Ops private receipt folder is ready. Folder ID: " + folder.id);
+}
+
+/** Diagnostic helper: run this when Drive calls fail. It prints scopes and the raw error. */
+function diagnoseDrive() {
+  const token = ScriptApp.getOAuthToken();
+  const tokenInfo = UrlFetchApp.fetch("https://oauth2.googleapis.com/tokeninfo?access_token=" + encodeURIComponent(token), { muteHttpExceptions: true });
+  console.log("Scope token: " + tokenInfo.getContentText());
+  const about = UrlFetchApp.fetch("https://www.googleapis.com/drive/v3/about?fields=user,storageQuota", {
+    headers: { Authorization: "Bearer " + token },
+    muteHttpExceptions: true,
+  });
+  console.log("Drive about -> " + about.getResponseCode() + " " + about.getContentText());
+  const folderId = PropertiesService.getScriptProperties().getProperty(DRIVE_FOLDER_PROPERTY);
+  console.log("DRIVE_FOLDER_ID tersimpan: " + (folderId || "(kosong)"));
+  console.log("DRIVE_HMAC_SECRET terisi: " + Boolean(PropertiesService.getScriptProperties().getProperty(DRIVE_SECRET_PROPERTY)));
 }
 
 function dispatch_(request) {
@@ -315,7 +330,13 @@ function driveApi_(method, url, payload) {
     options.payload = JSON.stringify(payload);
   }
   const response = UrlFetchApp.fetch(url, options);
-  if (response.getResponseCode() < 200 || response.getResponseCode() >= 300) throw new Error("Google Drive API request failed");
+  const status = response.getResponseCode();
+  if (status < 200 || status >= 300) {
+    // Surface the real Drive API error so the operator can fix permissions.
+    const body = String(response.getContentText() || "").replace(/\s+/g, " ").slice(0, 400);
+    console.error("Drive API " + method.toUpperCase() + " " + url + " -> " + status + " " + body);
+    throw new Error("Google Drive API request failed (" + status + "): " + body);
+  }
   return response;
 }
 
