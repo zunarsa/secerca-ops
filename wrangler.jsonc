@@ -4,6 +4,11 @@
   "compatibility_date": "2026-11-09",
   "compatibility_flags": ["nodejs_compat"],
   "pages_build_output_dir": "./dist/public",
+  "vars": {
+    "SUPABASE_URL": "https://kvzowevlqdoqjozcfego.supabase.co",
+    "SUPABASE_STORAGE_BUCKET": "expense-receipts",
+    "RECEIPT_STORAGE_MODE": "supabase_storage"
+  },
   "hyperdrive": [
     { "binding": "HYPERDRIVE", "id": "91c864bfc09f42fb9b9363bbfe7740b6" }
   ]
