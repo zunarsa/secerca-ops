@@ -11,7 +11,7 @@ import { downloadGroupedXlsx, downloadRowsXlsx, downloadWorkbookXlsx } from "@/l
 import { buildStockOpnameWideSheet, stockOpnameDates } from "@/lib/stockOpnameWideFormat";
 import { ExcelRangeExport } from "@/components/ExcelRangeExport";
 import { isValidDateRange, monthDateRange, monthLabel } from "@/lib/dashboardDateRange";
-import { readBlobPartAsBase64 } from "@/lib/receiptTransfer";
+import { base64ToBytes, readBlobPartAsBase64 } from "@/lib/receiptTransfer";
 import { calculateStockOut, sortStockOpnameItems } from "../../../shared/stockOpname";
 
 const MODULES = [
@@ -593,11 +593,67 @@ function ExpensesPage({ date, branchId, branches, allowGeneral, invalidate }: { 
   const [form, setForm] = useState({ category: "Bahan baku", description: "", amount: "", vendor: "", branchId: branchId ? String(branchId) : "" });
   const [file, setFile] = useState<File | null>(null);
   const [receiptId, setReceiptId] = useState<number | null>(null);
+  const [receiptDownload, setReceiptDownload] = useState<{ id: number; url: string; name: string } | null>(null);
+  const [receiptError, setReceiptError] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
   useEffect(() => { if (branchId) setForm(value => ({ ...value, branchId: String(branchId) })); }, [branchId]);
   const query = trpc.ops.expenses.list.useQuery({ date, branchId }, { refetchInterval: 15_000 });
   const receiptStorage = trpc.ops.expenses.receiptStorageInfo.useQuery(undefined, { retry: false });
   const receiptQuery = trpc.ops.expenses.receiptUrl.useQuery({ id: receiptId || 0 }, { enabled: Boolean(receiptId) });
-  const create = trpc.ops.expenses.create.useMutation({ onSuccess: async () => { toast.success("Pengeluaran dan bukti tersimpan"); setForm(value => ({ ...value, description: "", amount: "", vendor: "" })); setFile(null); await invalidate(); }, onError: error => toast.error(error.message) });
+  const create = trpc.ops.expenses.create.useMutation({ onSuccess: async () => { toast.success("Pengeluaran dan bukti tersimpan"); setForm(value => ({ ...value, description: "", amount: "", vendor: "" })); setFile(null); setUploadProgress(0); await invalidate(); }, onError: error => toast.error(error.message) });
+  const uploadStart = trpc.ops.expenses.receiptUploadStart.useMutation();
+  const uploadChunk = trpc.ops.expenses.receiptUploadChunk.useMutation();
+
+  // Drive receipts are streamed back in chunks and assembled into a local blob.
+  useEffect(() => {
+    const descriptor = receiptQuery.data?.drive;
+    if (!receiptId || !descriptor) return;
+    let active = true;
+    setReceiptError("");
+    void (async () => {
+      const parts: ArrayBuffer[] = [];
+      let offset = 0;
+      while (offset < descriptor.size) {
+        const chunk = await utils.ops.expenses.receiptDownloadChunk.fetch({ id: receiptId, offset });
+        if (!active) return;
+        if (chunk.offset !== offset || chunk.totalSize !== descriptor.size || !chunk.dataBase64) throw new Error("Urutan bagian nota tidak valid.");
+        const bytes = base64ToBytes(chunk.dataBase64);
+        if (!bytes.length || bytes.length > descriptor.size) throw new Error("Ukuran bagian nota tidak valid.");
+        const copy = new Uint8Array(bytes.length); copy.set(bytes);
+        parts.push(copy.buffer);
+        offset += bytes.length;
+      }
+      if (offset !== descriptor.size) throw new Error("Ukuran nota yang diterima tidak cocok.");
+      const url = URL.createObjectURL(new Blob(parts, { type: descriptor.mimeType }));
+      if (active) setReceiptDownload({ id: receiptId, url, name: descriptor.name });
+      else URL.revokeObjectURL(url);
+    })().catch(error => { if (active) setReceiptError(error instanceof Error ? error.message : "Nota tidak dapat diunduh."); });
+    return () => { active = false; };
+  }, [receiptId, receiptQuery.data, utils]);
+  useEffect(() => () => { if (receiptDownload?.url) URL.revokeObjectURL(receiptDownload.url); }, [receiptDownload]);
+
+  const uploadToDrive = async (selected: File, mimeType: "image/jpeg" | "image/png" | "image/webp" | "application/pdf", targetBranch?: number) => {
+    const chunkBytes = receiptStorage.data?.chunkBytes ?? 1024 * 1024;
+    let status = await uploadStart.mutateAsync({ name: selected.name, mimeType, size: selected.size, branchId: targetBranch });
+    const uploadId = status.uploadId;
+    while (!status.complete && status.nextOffset < selected.size) {
+      const offset = status.nextOffset;
+      const dataBase64 = await readBlobPartAsBase64(selected, offset, chunkBytes);
+      try {
+        status = await uploadChunk.mutateAsync({ uploadId, offset, dataBase64 });
+      } catch (error) {
+        const recovered = await utils.ops.expenses.receiptUploadStatus.fetch({ uploadId });
+        if (recovered.nextOffset === offset && !recovered.complete) throw error;
+        status = recovered;
+      }
+      setUploadProgress(Math.min(100, Math.round((status.nextOffset / selected.size) * 100)));
+    }
+    if (!status.complete || !status.fileId) status = await utils.ops.expenses.receiptUploadStatus.fetch({ uploadId });
+    if (!status.complete || !status.fileId) throw new Error("Upload nota belum selesai. Coba simpan kembali.");
+    return { receiptDriveFileId: status.fileId, receiptUploadId: uploadId, receiptSize: selected.size, receiptName: selected.name, receiptMimeType: mimeType };
+  };
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     const baseInput = {
@@ -615,11 +671,23 @@ function ExpensesPage({ date, branchId, branches, allowGeneral, invalidate }: { 
       if (!allowedTypes.includes(file.type as typeof allowedTypes[number])) { toast.error("Lampirkan foto JPG/PNG/WebP atau PDF."); return; }
       const mimeType = file.type as typeof allowedTypes[number];
       if (!receiptStorage.data) { toast.error("Informasi penyimpanan nota belum siap. Coba lagi sebentar."); return; }
-      try {
-        receiptInput = { receiptBase64: await readBlobPartAsBase64(file, 0, file.size), receiptName: file.name, receiptMimeType: mimeType };
-      } catch (error) {
-        toast.error(error instanceof Error ? error.message : "File nota tidak dapat dibaca.");
-        return;
+      if (receiptStorage.data.mode === "google_drive") {
+        setUploading(true); setUploadProgress(0);
+        try {
+          receiptInput = await uploadToDrive(file, mimeType, baseInput.branchId);
+        } catch (error) {
+          toast.error(error instanceof Error ? error.message : "Upload nota ke Google Drive gagal.");
+          return;
+        } finally {
+          setUploading(false);
+        }
+      } else {
+        try {
+          receiptInput = { receiptBase64: await readBlobPartAsBase64(file, 0, file.size), receiptName: file.name, receiptMimeType: mimeType };
+        } catch (error) {
+          toast.error(error instanceof Error ? error.message : "File nota tidak dapat dibaca.");
+          return;
+        }
       }
     }
 
@@ -643,24 +711,28 @@ function ExpensesPage({ date, branchId, branches, allowGeneral, invalidate }: { 
     toast.success("Excel pengeluaran berhasil diunduh.");
   };
 
+  const driveMode = receiptStorage.data?.mode === "google_drive";
+  const storageLabel = receiptStorage.isLoading ? "Memeriksa penyimpanan nota…" : driveMode ? "Tersimpan aman di Google Drive" : receiptStorage.data ? "Tersimpan di penyimpanan internal" : "Penyimpanan nota belum dikonfigurasi";
+
   return <>
     <SectionTitle eyebrow="Keuangan" title="Pengeluaran" detail={`${shortDate(date)} · Catat biaya beserta foto nota atau invoice.`} action={<ExcelRangeExport defaultDate={date} onExport={exportXlsxRange}/>}/>
     <div className="grid gap-5 xl:grid-cols-[.9fr_1.1fr]">
       <Panel className="p-5 sm:p-6">
-        <div className="mb-5"><h2 className="font-serif text-xl font-semibold">Catat pengeluaran</h2><p className="mt-1 text-xs text-[#858b81]">Lampirkan bukti pembayaran agar mudah diperiksa.</p></div>
+        <div className="mb-5"><h2 className="font-serif text-xl font-semibold">Catat pengeluaran</h2><p className="mt-1 text-xs text-[#858b81]">Lampirkan bukti pembayaran agar mudah diperiksa. {storageLabel}.</p></div>
         <form onSubmit={event => void submit(event)} className="space-y-4">
           <Field label="Kategori"><select className={inputClass} value={form.category} onChange={event => setForm(value => ({ ...value, category: event.target.value }))}>{["Bahan baku","Gaji & tunjangan","Operasional","Perawatan","Sewa","Utilitas","Lainnya"].map(item => <option key={item}>{item}</option>)}</select></Field>
           {!branchId && branches.length > 1 && <Field label="Cabang"><select required={!allowGeneral} className={inputClass} value={form.branchId} onChange={event => setForm(value => ({ ...value, branchId: event.target.value }))}><option value="">{allowGeneral ? "Semua / umum" : "Pilih cabang"}</option>{branches.map(branch => <option key={branch.id} value={branch.id}>{branch.name}</option>)}</select></Field>}
           <Field label="Keterangan"><input className={inputClass} value={form.description} onChange={event => setForm(value => ({ ...value, description: event.target.value }))} placeholder="Contoh: Susu segar untuk operasional" required/></Field>
           <div className="grid gap-4 sm:grid-cols-2"><Field label="Jumlah (Rp)"><input type="number" min="1" step="1" className={inputClass} value={form.amount} onChange={event => setForm(value => ({ ...value, amount: event.target.value }))} placeholder="0" required/></Field><Field label="Pemasok (opsional)"><input className={inputClass} value={form.vendor} onChange={event => setForm(value => ({ ...value, vendor: event.target.value }))} placeholder="Nama toko / vendor"/></Field></div>
-          <label className="block cursor-pointer rounded-xl border border-dashed border-[#d8d7cc] bg-[#fbfaf6] p-4 transition hover:bg-[#f4f3ed]"><div className="flex items-center gap-3"><div className="grid h-10 w-10 place-items-center rounded-xl bg-[#eeeade] text-[#8b7657]"><FileImage size={18}/></div><div className="min-w-0 flex-1"><div className="text-sm font-semibold text-[#3C6769]">{file ? file.name : "Unggah foto nota atau invoice"}</div><div className="mt-1 text-[11px] text-[#8e9288]">JPG, PNG, WebP atau PDF · Maks. 6 MB</div></div>{file && <button type="button" className="rounded-lg p-1 text-[#858b82] hover:bg-white" onClick={event => { event.preventDefault(); setFile(null); }}><X size={16}/></button>}</div><input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" className="hidden" onChange={event => { const selected = event.target.files?.[0]; if (!selected) return; if (selected.size > 6 * 1024 * 1024) { toast.error("Ukuran file maksimal 6 MB"); event.target.value = ""; return; } setFile(selected); }}/></label>
-          <PrimaryButton type="submit" disabled={create.isPending}><Plus size={15}/>{create.isPending ? "Menyimpan…" : "Simpan pengeluaran"}</PrimaryButton>
+          <label className="block cursor-pointer rounded-xl border border-dashed border-[#d8d7cc] bg-[#fbfaf6] p-4 transition hover:bg-[#f4f3ed]"><div className="flex items-center gap-3"><div className="grid h-10 w-10 place-items-center rounded-xl bg-[#eeeade] text-[#8b7657]"><FileImage size={18}/></div><div className="min-w-0 flex-1"><div className="text-sm font-semibold text-[#3C6769]">{file ? file.name : "Unggah foto nota atau invoice"}</div><div className="mt-1 text-[11px] text-[#8e9288]">JPG, PNG, WebP atau PDF · Maks. 6 MB{file && driveMode ? " · dikirim per bagian ke Drive" : ""}</div></div>{file && <button type="button" className="rounded-lg p-1 text-[#858b82] hover:bg-white" onClick={event => { event.preventDefault(); setFile(null); setUploadProgress(0); }}><X size={16}/></button>}</div><input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" className="hidden" onChange={event => { const selected = event.target.files?.[0]; if (!selected) return; if (selected.size > 6 * 1024 * 1024) { toast.error("Ukuran file maksimal 6 MB"); event.target.value = ""; return; } setFile(selected); setUploadProgress(0); }}/></label>
+          {uploading && <div className="text-xs text-[#4B7578]">Mengunggah nota ke Google Drive… {uploadProgress}%</div>}
+          <PrimaryButton type="submit" disabled={create.isPending || uploading}><Plus size={15}/>{uploading ? `Mengunggah ${uploadProgress}%…` : create.isPending ? "Menyimpan…" : "Simpan pengeluaran"}</PrimaryButton>
         </form>
       </Panel>
       <Panel className="p-5 sm:p-6">
         <div className="mb-4 flex items-center justify-between"><div><h2 className="font-serif text-xl font-semibold">Catatan biaya</h2><p className="mt-1 text-xs text-[#858b81]">{query.data?.length || 0} item pada {shortDate(date)}</p></div></div>
-        {query.isLoading ? <PageLoading/> : query.data?.length ? <div className="space-y-3">{query.data.map(row => <div key={row.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-[#efebe3] p-4"><div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#f5eee4] text-[#9a7855]"><ReceiptText size={17}/></div><div className="min-w-[150px] flex-1"><div className="font-semibold text-[#41696B]">{row.description}</div><div className="mt-1 text-xs text-[#898e85]">{row.category}{row.vendor ? ` · ${row.vendor}` : ""}{row.branchName ? ` · ${row.branchName}` : ""}</div>{row.receiptName && <button className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-[#4B7A7C] hover:underline" onClick={() => { setReceiptId(row.id); }}><FileImage size={12}/>{row.receiptName} <ArrowRight size={11}/></button>}</div><div className="text-right"><div className="font-semibold tabular-nums text-[#356B6D]">{money(row.amount)}</div><div className="mt-1 text-[10px] text-[#999b91]">{shortDate(row.expenseDate)}</div></div></div>)}</div> : <Empty title="Belum ada pengeluaran" detail="Biaya dan bukti transaksi akan tercatat di sini."/>}
-        {receiptId && <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#EEF5F4] p-3 text-xs"><span className="text-[#4C7375]">{receiptQuery.isError ? "Bukti tidak dapat dimuat." : receiptQuery.isLoading ? "Memuat bukti secara aman…" : receiptQuery.data?.unavailable ? "Bukti lama ini tidak tersedia di penyimpanan baru." : "Bukti siap dibuka melalui tautan aman."}</span>{receiptQuery.data?.url && <a className="inline-flex items-center gap-1 font-semibold text-[#3C7779] underline" href={receiptQuery.data.url} target="_blank" rel="noreferrer">Buka bukti <ArrowRight size={12}/></a>}<button onClick={() => setReceiptId(null)} className="rounded-lg p-1 text-[#7d857c]"><X size={14}/></button></div>}
+        {query.isLoading ? <PageLoading/> : query.data?.length ? <div className="space-y-3">{query.data.map(row => <div key={row.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-[#efebe3] p-4"><div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#f5eee4] text-[#9a7855]"><ReceiptText size={17}/></div><div className="min-w-[150px] flex-1"><div className="font-semibold text-[#41696B]">{row.description}</div><div className="mt-1 text-xs text-[#898e85]">{row.category}{row.vendor ? ` · ${row.vendor}` : ""}{row.branchName ? ` · ${row.branchName}` : ""}</div>{row.receiptName && <button className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-[#4B7A7C] hover:underline" onClick={() => { setReceiptId(row.id); setReceiptDownload(null); setReceiptError(""); }}><FileImage size={12}/>{row.receiptName} <ArrowRight size={11}/></button>}</div><div className="text-right"><div className="font-semibold tabular-nums text-[#356B6D]">{money(row.amount)}</div><div className="mt-1 text-[10px] text-[#999b91]">{shortDate(row.expenseDate)}</div></div></div>)}</div> : <Empty title="Belum ada pengeluaran" detail="Biaya dan bukti transaksi akan tercatat di sini."/>}
+        {receiptId && <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#EEF5F4] p-3 text-xs"><span className="text-[#4C7375]">{receiptError || (receiptQuery.isLoading || (receiptQuery.data?.drive && !receiptDownload) ? "Memuat bukti secara aman…" : receiptQuery.data?.unavailable ? "Bukti lama ini tidak tersedia di penyimpanan baru." : "Bukti siap dibuka melalui tautan aman.")}</span>{receiptQuery.data?.url && <a className="inline-flex items-center gap-1 font-semibold text-[#3C7779] underline" href={receiptQuery.data.url} target="_blank" rel="noreferrer">Buka bukti <ArrowRight size={12}/></a>}{receiptDownload?.id === receiptId && <><a className="inline-flex items-center gap-1 font-semibold text-[#3C7779] underline" href={receiptDownload.url} target="_blank" rel="noreferrer">Lihat bukti <ArrowRight size={12}/></a><a className="inline-flex items-center gap-1 font-semibold text-[#3C7779] underline" href={receiptDownload.url} download={receiptDownload.name}>Unduh</a></>}<button onClick={() => { setReceiptId(null); setReceiptDownload(null); setReceiptError(""); }} className="rounded-lg p-1 text-[#7d857c]"><X size={14}/></button></div>}
       </Panel>
     </div>
   </>;

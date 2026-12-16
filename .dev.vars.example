@@ -28,5 +28,6 @@ DATABASE_URL=postgresql://secerca_app:CHANGE_ME@db.<project-ref>.supabase.co:543
 # Only needed if RECEIPT_STORAGE_MODE=google_drive or old Drive receipts must
 # stay readable. Local `wrangler pages dev` does not simulate secret sniffing,
 # so these must be real values here to test that path.
+# Setup steps: docs/google-drive-receipts.md
 DRIVE_APPS_SCRIPT_URL=
 DRIVE_HMAC_SECRET=
