@@ -32,32 +32,49 @@ function setupDriveFolder() {
   const properties = PropertiesService.getScriptProperties();
   const existing = properties.getProperty(DRIVE_FOLDER_PROPERTY);
   if (existing) {
-    console.log("Secerca Ops Drive folder is already initialized: " + existing);
+    console.log("Folder nota sudah diinisialisasi. DRIVE_FOLDER_ID = " + existing);
     return;
   }
-  const response = driveApi_("post", "https://www.googleapis.com/drive/v3/files?fields=id", {
-    name: "Secerca Ops - Bukti Pengeluaran",
-    mimeType: "application/vnd.google-apps.folder",
-  });
-  const folder = parseDriveJson_(response);
-  if (!folder.id) throw new Error("Drive folder could not be created.");
-  properties.setProperty(DRIVE_FOLDER_PROPERTY, folder.id);
-  console.log("Secerca Ops private receipt folder is ready. Folder ID: " + folder.id);
+  let folderId = "";
+  // DriveApp is a built-in service: it works even when the Drive REST API is not
+  // enabled yet, so folder setup never blocks on a Cloud console step.
+  try {
+    const folder = DriveApp.createFolder("Secerca Ops - Bukti Pengeluaran");
+    folderId = folder.getId();
+    console.log("Folder dibuat lewat DriveApp.");
+  } catch (driveAppError) {
+    console.log("DriveApp gagal (" + driveAppError + "), mencoba Drive REST API...");
+    const response = driveApi_("post", "https://www.googleapis.com/drive/v3/files?fields=id", {
+      name: "Secerca Ops - Bukti Pengeluaran",
+      mimeType: "application/vnd.google-apps.folder",
+    });
+    const folder = parseDriveJson_(response);
+    folderId = String(folder.id || "");
+    console.log("Folder dibuat lewat Drive REST API.");
+  }
+  if (!folderId) throw new Error("Folder nota tidak bisa dibuat.");
+  properties.setProperty(DRIVE_FOLDER_PROPERTY, folderId);
+  console.log("SELESAI. DRIVE_FOLDER_ID = " + folderId);
 }
 
-/** Diagnostic helper: run this when Drive calls fail. It prints scopes and the raw error. */
+/** Jalankan ini untuk memastikan Drive REST API (dipakai upload nota) sudah aktif. */
 function diagnoseDrive() {
+  const properties = PropertiesService.getScriptProperties();
   const token = ScriptApp.getOAuthToken();
-  const tokenInfo = UrlFetchApp.fetch("https://oauth2.googleapis.com/tokeninfo?access_token=" + encodeURIComponent(token), { muteHttpExceptions: true });
-  console.log("Scope token: " + tokenInfo.getContentText());
-  const about = UrlFetchApp.fetch("https://www.googleapis.com/drive/v3/about?fields=user,storageQuota", {
+  const about = UrlFetchApp.fetch("https://www.googleapis.com/drive/v3/about?fields=user", {
     headers: { Authorization: "Bearer " + token },
     muteHttpExceptions: true,
   });
-  console.log("Drive about -> " + about.getResponseCode() + " " + about.getContentText());
-  const folderId = PropertiesService.getScriptProperties().getProperty(DRIVE_FOLDER_PROPERTY);
-  console.log("DRIVE_FOLDER_ID tersimpan: " + (folderId || "(kosong)"));
-  console.log("DRIVE_HMAC_SECRET terisi: " + Boolean(PropertiesService.getScriptProperties().getProperty(DRIVE_SECRET_PROPERTY)));
+  const status = about.getResponseCode();
+  console.log("Drive REST API -> HTTP " + status);
+  console.log("Respons: " + String(about.getContentText() || "").replace(/\s+/g, " ").slice(0, 400));
+  if (status === 403 && String(about.getContentText()).indexOf("has not been used in project") >= 0) {
+    console.log(">>> Drive API BELUM AKTIF. Buka tautan di pesan di atas lalu klik Enable, tunggu 2 menit, ulangi diagnoseDrive.");
+  } else if (status === 200) {
+    console.log(">>> Drive REST API siap dipakai upload nota.");
+  }
+  console.log("DRIVE_FOLDER_ID = " + (properties.getProperty(DRIVE_FOLDER_PROPERTY) || "(kosong)"));
+  console.log("DRIVE_HMAC_SECRET terisi = " + Boolean(properties.getProperty(DRIVE_SECRET_PROPERTY)));
 }
 
 function dispatch_(request) {
