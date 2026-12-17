@@ -176,6 +176,15 @@ export const localLoginAttempts = pgTable("local_login_attempts", {
   updatedAt: instant("updatedAt").defaultNow().$onUpdate(() => new Date()).notNull(),
 });
 
+/** Penomoran nota per tanggal+cabang. Menjamin {seq} unik walau upload bersamaan. */
+export const receiptSequence = pgTable("receipt_sequence", {
+  expenseDate: varchar("expenseDate", { length: 10 }).notNull(),
+  // 0 = pengeluaran umum tanpa cabang; sengaja tanpa FK agar penanda itu valid.
+  branchId: integer("branchId").notNull(),
+  lastSeq: integer("lastSeq").default(0).notNull(),
+  updatedAt: instant("updatedAt").defaultNow().$onUpdate(() => new Date()).notNull(),
+}, table => [primaryKey({ columns: [table.expenseDate, table.branchId] })]);
+
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
 export type Branch = typeof branches.$inferSelect;

@@ -36,19 +36,22 @@ function receiptNameTemplate(env: Record<string, unknown>): string {
   return typeof raw === "string" && raw.trim() ? raw.trim() : DEFAULT_RECEIPT_NAME_TEMPLATE;
 }
 
-/** Nama urut berikutnya untuk tanggal+cabang yang sama, agar tidak bentrok. */
-async function nextSequence(ctx: Context, branchId: number | null, expenseDate: string): Promise<number> {
-  const rows = await ctx.db
-    .select({ receiptName: expenses.receiptName })
-    .from(expenses)
-    .where(and(eq(expenses.expenseDate, expenseDate), branchId === null ? sql`${expenses.branchId} is null` : eq(expenses.branchId, branchId)));
-  const used = new Set<number>();
-  for (const row of rows as Array<{ receiptName: string | null }>) {
-    const match = /-(\d{3})(?:\.[a-z0-9]{2,5})?$/i.exec(row.receiptName || "");
-    if (match) used.add(Number(match[1]));
-  }
-  let seq = 1;
-  while (used.has(seq) && seq < 1000) seq += 1;
+/**
+ * Ambil nomor urut berikutnya secara atomik. Satu INSERT ... ON CONFLICT DO UPDATE
+ * membuat dua upload bersamaan tidak pernah mendapat nomor yang sama.
+ */
+async function reserveSequence(ctx: Context, branchId: number | null, expenseDate: string): Promise<number> {
+  // Nota tanpa cabang (pengeluaran umum) memakai penanda 0 agar tetap unik.
+  const laneKey = branchId ?? 0;
+  const rows = await ctx.db.execute(sql`
+    insert into receipt_sequence ("expenseDate", "branchId", "lastSeq", "updatedAt")
+    values (${expenseDate}, ${laneKey}, 1, now())
+    on conflict ("expenseDate", "branchId") do update
+      set "lastSeq" = receipt_sequence."lastSeq" + 1, "updatedAt" = now()
+    returning "lastSeq" as seq
+  `);
+  const seq = Number((rows as unknown as { rows?: Array<{ seq: number }> }).rows?.[0]?.seq);
+  if (!Number.isFinite(seq) || seq < 1) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Penomoran nota gagal." });
   return seq;
 }
 
@@ -259,7 +262,7 @@ export const expensesRouter = router({
         description: input.description,
         amount: input.amount,
         userEmail: ctx.user.email,
-        sequence: await nextSequence(ctx, input.branchId ?? null, input.expenseDate),
+        sequence: await reserveSequence(ctx, input.branchId ?? null, input.expenseDate),
         mimeType: input.mimeType,
       }, input.name);
     }
