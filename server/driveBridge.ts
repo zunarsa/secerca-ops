@@ -107,6 +107,11 @@ export async function deleteDriveReceiptFile(env: DriveEnv, fileId: string): Pro
   await callBridge<{ deleted: boolean }>(env, { action: "deleteFile", fileId });
 }
 
+/** Ganti nama berkas nota di Drive (dipakai penamaan otomatis). */
+export async function renameDriveReceiptFile(env: DriveEnv, fileId: string, name: string): Promise<{ renamed: boolean; name: string }> {
+  return callBridge(env, { action: "renameFile", fileId, name });
+}
+
 export function downloadDriveReceiptChunk(env: DriveEnv, input: { fileId: string; offset: number; totalSize: number }): Promise<{ dataBase64: string; offset: number; totalSize: number; name: string; mimeType: ReceiptMimeType }> {
   return callBridge(env, { action: "downloadChunk", ...input });
 }

@@ -95,6 +95,7 @@ function dispatch_(request) {
     case "finish": return finishUpload_(request);
     case "downloadChunk": return downloadChunk_(request);
     case "deleteFile": return deleteReceiptFile_(request);
+    case "renameFile": return renameReceiptFile_(request);
     default: throw new Error("Unsupported action");
   }
 }
@@ -297,6 +298,15 @@ function deleteReceiptFile_(request) {
   const file = resolveReceiptFile_(request.fileId);
   file.setTrashed(true);
   return { deleted: true };
+}
+
+/** Ganti nama berkas nota (mis. setelah penamaan otomatis ditetapkan). */
+function renameReceiptFile_(request) {
+  const newName = String(request.name || "").replace(/[\\/\u0000-\u001f\u007f]/g, "_").trim();
+  if (!newName || newName.length > 255) throw new Error("Nama berkas baru tidak valid");
+  const file = resolveReceiptFile_(request.fileId);
+  file.setName(newName);
+  return { renamed: true, name: file.getName() };
 }
 
 /* ---------------------------------------------------------------- helpers -- */

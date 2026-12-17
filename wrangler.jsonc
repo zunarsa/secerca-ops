@@ -8,7 +8,8 @@
     "SUPABASE_URL": "https://kvzowevlqdoqjozcfego.supabase.co",
     "SUPABASE_STORAGE_BUCKET": "expense-receipts",
     "RECEIPT_STORAGE_MODE": "google_drive",
-    "DRIVE_APPS_SCRIPT_URL": "https://script.google.com/macros/s/AKfycbwycpPqiW2GmzTOLntgs6XctZGZe9Bt6BFnH44HuQ608P1ZRHYunm63_4nbcnbQ1l2o/exec"
+    "DRIVE_APPS_SCRIPT_URL": "https://script.google.com/macros/s/AKfycbwycpPqiW2GmzTOLntgs6XctZGZe9Bt6BFnH44HuQ608P1ZRHYunm63_4nbcnbQ1l2o/exec",
+    "RECEIPT_NAME_TEMPLATE": "{date}_{branch}_{category}_{amount}_{seq}"
   },
   "hyperdrive": [
     { "binding": "HYPERDRIVE", "id": "91c864bfc09f42fb9b9363bbfe7740b6" }

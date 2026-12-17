@@ -1,5 +1,5 @@
 import { TRPCError } from "@trpc/server";
-import { and, eq, gte, lte } from "drizzle-orm";
+import { and, eq, gte, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 import { branches, expenses } from "../drizzle/schema";
 import type { Context } from "./_core/context";
@@ -20,9 +20,43 @@ import {
   uploadDriveChunk,
   verifyDriveUploadSessionId,
 } from "./driveBridge";
+import { DEFAULT_RECEIPT_NAME_TEMPLATE, renderReceiptName } from "./receiptNaming";
 
 const MAX_RECEIPT = 6 * 1024 * 1024;
 const CHUNK_BYTES = 1024 * 1024;
+
+/**
+ * Template nama berkas nota. Bisa diatur lewat env `RECEIPT_NAME_TEMPLATE`
+ * tanpa mengubah kode. Token yang tersedia:
+ * {date} {date8} {tahun} {bulan} {hari} {branch} {category} {description}
+ * {amount} {user} {seq} {ext}
+ */
+function receiptNameTemplate(env: Record<string, unknown>): string {
+  const raw = env.RECEIPT_NAME_TEMPLATE;
+  return typeof raw === "string" && raw.trim() ? raw.trim() : DEFAULT_RECEIPT_NAME_TEMPLATE;
+}
+
+/** Nama urut berikutnya untuk tanggal+cabang yang sama, agar tidak bentrok. */
+async function nextSequence(ctx: Context, branchId: number | null, expenseDate: string): Promise<number> {
+  const rows = await ctx.db
+    .select({ receiptName: expenses.receiptName })
+    .from(expenses)
+    .where(and(eq(expenses.expenseDate, expenseDate), branchId === null ? sql`${expenses.branchId} is null` : eq(expenses.branchId, branchId)));
+  const used = new Set<number>();
+  for (const row of rows as Array<{ receiptName: string | null }>) {
+    const match = /-(\d{3})(?:\.[a-z0-9]{2,5})?$/i.exec(row.receiptName || "");
+    if (match) used.add(Number(match[1]));
+  }
+  let seq = 1;
+  while (used.has(seq) && seq < 1000) seq += 1;
+  return seq;
+}
+
+async function branchLabel(ctx: Context, branchId: number | null): Promise<string | null> {
+  if (branchId === null) return "umum";
+  const [row] = await ctx.db.select({ name: branches.name }).from(branches).where(eq(branches.id, branchId)).limit(1);
+  return row?.name ?? null;
+}
 const id = z.number().int().positive();
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => {
   const parsed = new Date(`${value}T00:00:00Z`);
@@ -162,7 +196,10 @@ export const expensesRouter = router({
         throw new TRPCError({ code: "BAD_REQUEST", message: "Bukti Drive tidak cocok dengan sesi upload yang selesai." });
       }
       receiptKey = makeDriveReceiptRef({ fileId: input.receiptDriveFileId, size: input.receiptSize, mimeType: input.receiptMimeType });
-      receiptName = (input.receiptName || "bukti-pengeluaran").replace(/[\\/\u0000-\u001f\u007f]/g, "_").trim().slice(0, 255) || "bukti-pengeluaran";
+
+      // Nama berkas sudah ditetapkan saat upload dimulai; pakai nama nyata dari Drive
+      // supaya DB dan Drive selalu sama. Fallback ke nama kiriman bila tidak ada.
+      receiptName = (state.name || input.receiptName || "bukti-pengeluaran").replace(/[\\/\u0000-\u001f\u007f]/g, "_").trim().slice(0, 255) || "bukti-pengeluaran";
     }
 
     try {
@@ -198,11 +235,37 @@ export const expensesRouter = router({
     if (typeof result.signedURL !== "string" || !result.signedURL.startsWith("/object/sign/")) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Invalid receipt URL" });
     return { url: `${new URL(config.base).origin}/storage/v1${result.signedURL}`, unavailable: false, drive: undefined };
   }),
-  receiptUploadStart: protectedProcedure.input(z.object({ name, mimeType: mime, size: z.number().int().positive().max(MAX_DRIVE_RECEIPT_BYTES), branchId: id.optional() })).mutation(async ({ ctx, input }) => {
+  receiptUploadStart: protectedProcedure.input(z.object({
+    name,
+    mimeType: mime,
+    size: z.number().int().positive().max(MAX_DRIVE_RECEIPT_BYTES),
+    branchId: id.optional(),
+    /** Metadata opsional untuk penamaan otomatis; bila lengkap, nama berkas dibuat sendiri. */
+    expenseDate: date.optional(),
+    category: z.string().trim().min(1).max(120).optional(),
+    description: z.string().trim().min(1).max(5000).optional(),
+    amount: z.number().positive().finite().optional(),
+  })).mutation(async ({ ctx, input }) => {
     await authorize(ctx, input.branchId ?? null);
     if (receiptStorageMode(ctx.env) !== "google_drive") throw new TRPCError({ code: "BAD_REQUEST", message: "Penyimpanan Google Drive belum dikonfigurasi." });
+
+    // Tentukan nama final sebelum upload agar berkas di Drive langsung rapi.
+    let uploadedName = input.name;
+    if (input.expenseDate && input.category && input.description && input.amount) {
+      uploadedName = renderReceiptName(receiptNameTemplate(ctx.env), {
+        date: input.expenseDate,
+        branchName: await branchLabel(ctx, input.branchId ?? null),
+        category: input.category,
+        description: input.description,
+        amount: input.amount,
+        userEmail: ctx.user.email,
+        sequence: await nextSequence(ctx, input.branchId ?? null, input.expenseDate),
+        mimeType: input.mimeType,
+      }, input.name);
+    }
+
     const sessionId = createDriveUploadSessionId(ctx.env, ctx.user.id, input.branchId ?? null);
-    return startDriveUpload(ctx.env, { uploadId: sessionId, name: input.name, mimeType: input.mimeType, size: input.size }).catch(() => { throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Google Drive tidak dapat memulai upload." }); });
+    return startDriveUpload(ctx.env, { uploadId: sessionId, name: uploadedName, mimeType: input.mimeType, size: input.size }).catch(() => { throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Google Drive tidak dapat memulai upload." }); });
   }),
   receiptUploadChunk: protectedProcedure.input(z.object({ uploadId, offset: z.number().int().nonnegative().max(MAX_DRIVE_RECEIPT_BYTES), dataBase64: z.string().min(4).max(Math.ceil(DRIVE_CHUNK_BYTES / 3) * 4 + 16) })).mutation(async ({ ctx, input }) => {
     await requirePermission(ctx, "expenses");

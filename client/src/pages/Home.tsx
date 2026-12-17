@@ -633,9 +633,10 @@ function ExpensesPage({ date, branchId, branches, allowGeneral, invalidate }: { 
   }, [receiptId, receiptQuery.data, utils]);
   useEffect(() => () => { if (receiptDownload?.url) URL.revokeObjectURL(receiptDownload.url); }, [receiptDownload]);
 
-  const uploadToDrive = async (selected: File, mimeType: "image/jpeg" | "image/png" | "image/webp" | "application/pdf", targetBranch?: number) => {
+  const uploadToDrive = async (selected: File, mimeType: "image/jpeg" | "image/png" | "image/webp" | "application/pdf", targetBranch?: number, namingContext?: { expenseDate: string; category: string; description: string; amount: number }) => {
     const chunkBytes = receiptStorage.data?.chunkBytes ?? 1024 * 1024;
-    let status = await uploadStart.mutateAsync({ name: selected.name, mimeType, size: selected.size, branchId: targetBranch });
+    // Kirim metadata agar server menyusun nama berkas otomatis.
+    let status = await uploadStart.mutateAsync({ name: selected.name, mimeType, size: selected.size, branchId: targetBranch, ...(namingContext ?? {}) });
     const uploadId = status.uploadId;
     while (!status.complete && status.nextOffset < selected.size) {
       const offset = status.nextOffset;
@@ -674,7 +675,12 @@ function ExpensesPage({ date, branchId, branches, allowGeneral, invalidate }: { 
       if (receiptStorage.data.mode === "google_drive") {
         setUploading(true); setUploadProgress(0);
         try {
-          receiptInput = await uploadToDrive(file, mimeType, baseInput.branchId);
+          receiptInput = await uploadToDrive(file, mimeType, baseInput.branchId, {
+            expenseDate: baseInput.expenseDate,
+            category: baseInput.category,
+            description: baseInput.description,
+            amount: baseInput.amount,
+          });
         } catch (error) {
           toast.error(error instanceof Error ? error.message : "Upload nota ke Google Drive gagal.");
           return;
