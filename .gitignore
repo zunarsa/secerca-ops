@@ -45,3 +45,11 @@ Thumbs.db
 # test & type caches
 coverage/
 *.tsbuildinfo
+__pycache__/
+*.pyc
+
+# private working notes (may quote secrets, branch state, incident detail)
+.notes/
+
+# demo scratch
+demo/
