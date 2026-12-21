@@ -238,3 +238,42 @@ html.dark [class~="text-[#9d5c50]"] { color: #E5A29A !important; }
 html.dark [class~="text-[#f6f1e5]"] { color: #F6F1E5 !important; }
 
 html.dark .shadow-\[0_8px_26px_rgba\(35\,48\,38\,0\.035\)\] { --tw-shadow-color: rgb(0 0 0 / 20%); }
+
+/* Forest-green refresh: dark-mode equivalents for the new utility palette. */
+html.dark body { background-color: #101614; color: #E5EDE9; }
+html.dark select option { background-color: #16201C; color: #E5EDE9; }
+html.dark ::selection { background: #1F7A4C; color: #FFFFFF; }
+
+html.dark [class~="bg-[#F5F7F6]"],
+html.dark [class~="bg-[#F3F4F6]"],
+html.dark [class~="bg-[#F9FAFB]"],
+html.dark [class~="bg-[#F3F2EC]"],
+html.dark [class~="bg-[#FBFEFC]"] { background-color: #18211E !important; }
+
+html.dark [class~="bg-[#FFFFFF]"] { background-color: #1C2723 !important; }
+html.dark [class~="bg-[#F0FDF4]"] { background-color: #16301F !important; }
+html.dark [class~="bg-[#ECFAF1]"] { background-color: #16301F !important; }
+html.dark [class~="bg-[#D1FAE5]"] { background-color: #1E3D2A !important; }
+
+html.dark [class~="bg-[#F5F7F6]/95"] { background-color: rgba(16,22,20,.95) !important; }
+
+html.dark [class~="border-[#EAECEF]"] { border-color: #2B3833 !important; }
+html.dark [class~="border-[#CFE3D6]"],
+html.dark [class~="border-[#D7EADF]"],
+html.dark [class~="border-[#C7E3D3]"] { border-color: #2B4837 !important; }
+
+html.dark [class~="text-[#111827]"] { color: #F2F6F4 !important; }
+html.dark [class~="text-[#374151]"] { color: #D5DFDA !important; }
+html.dark [class~="text-[#4B5563]"] { color: #B9C6C1 !important; }
+html.dark [class~="text-[#6B7280]"] { color: #9AABA3 !important; }
+html.dark [class~="text-[#9CA3AF]"] { color: #7E8F87 !important; }
+html.dark [class~="text-[#1F7A4C]"] { color: #6FD79E !important; }
+html.dark [class~="hover:text-[#1F7A4C]"]:hover { color: #6FD79E !important; }
+html.dark [class~="hover:text-[#111827]"]:hover { color: #F2F6F4 !important; }
+html.dark [class~="focus:border-[#1F7A4C]"]:focus { border-color: #3E8F63 !important; }
+html.dark [class~="focus:ring-[#1F7A4C]/15"]:focus { --tw-ring-color: rgba(111,215,158,.25) !important; }
+html.dark [class~="placeholder:text-[#9CA3AF]"]::placeholder { color: #7E8F87 !important; }
+html.dark [class~="hover:bg-[#F0FDF4]"]:hover { background-color: #16301F !important; }
+html.dark [class~="hover:bg-[#F9FAFB]"]:hover { background-color: #18211E !important; }
+html.dark [class~="hover:bg-[#F3F4F6]"]:hover { background-color: #18211E !important; }
+html.dark [class~="ring-[#D7EADF]"] { --tw-ring-color: #2B4837 !important; }
