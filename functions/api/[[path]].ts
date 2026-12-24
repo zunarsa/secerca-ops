@@ -39,7 +39,8 @@ export async function onRequest({ request, env }: PagesContext): Promise<Respons
     });
   }
 
-  return withRuntimeEnv(env, () => withRequestDatabase(connectionString, () => fetchRequestHandler({
+  return withRuntimeEnv(env, () => withRequestDatabase(connectionString, async () => {
+    const response = await fetchRequestHandler({
     endpoint: "/api/trpc",
     req: request,
     router: appRouter,
@@ -58,5 +59,9 @@ export async function onRequest({ request, env }: PagesContext): Promise<Respons
         ipAddress: request.headers.get("cf-connecting-ip")?.trim() || "unknown",
       });
     },
-  })));
+    });
+    // Buffer the tRPC response while the request-scoped pool is still open;
+    // streaming bodies can resolve queries after withRequestDatabase closed it.
+    return new Response(await response.arrayBuffer(), { status: response.status, statusText: response.statusText, headers: response.headers });
+  }));
 }
