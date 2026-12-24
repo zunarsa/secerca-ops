@@ -48,6 +48,7 @@ export const employees = pgTable("employees", {
   permissions: text("permissions").notNull(),
   allBranches: boolean("allBranches").default(false).notNull(),
   active: boolean("active").default(true).notNull(),
+  avatarUrl: text("avatarUrl"),
   createdAt: instant("createdAt").defaultNow().notNull(),
   deletedAt: instant("deletedAt"),
 }, table => [

@@ -3,11 +3,12 @@ import { Moon, PanelLeftClose, PanelLeftOpen, ShieldCheck, Sun, UserRound } from
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
 import { useTheme } from "@/contexts/ThemeContext";
+import { fileToAvatarDataUrl } from "@/lib/avatar";
 
 const ROLE_LABELS: Record<string, string> = { admin: "Pemilik", manager: "Manajer", shift_lead: "Kepala shift", barista: "Barista" };
 const inputClass = "w-full rounded-xl border border-[#e5e2da] bg-[#fffefa] px-3.5 py-2.5 text-sm text-[#1D4F51] outline-none transition focus:border-[#5C8385] focus:ring-2 focus:ring-[#a7b09f]/20";
 
-type SettingsAccess = { name: string; email: string; role: string; branchIds: number[] | null };
+type SettingsAccess = { name: string; email: string; role: string; branchIds: number[] | null; avatarUrl?: string | null };
 type BranchOption = { id: number; name: string };
 type Props = {
   access: SettingsAccess;
@@ -41,6 +42,26 @@ export default function SettingsPage({ access, branches, defaultBranch, onDefaul
 
   useEffect(() => setName(access.name), [access.name]);
 
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const updateAvatar = trpc.ops.account.updateOwnAvatar.useMutation({
+    onSuccess: async () => {
+      toast.success("Foto profil diperbarui.");
+      await Promise.all([utils.ops.access.invalidate(), utils.auth.me.invalidate()]);
+    },
+    onError: error => toast.error(error.message),
+  });
+  const onPickAvatar = async (file: File | undefined) => {
+    if (!file) return;
+    setAvatarBusy(true);
+    try {
+      const dataUrl = await fileToAvatarDataUrl(file);
+      await updateAvatar.mutateAsync({ avatarUrl: dataUrl });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Foto gagal diproses");
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
   const updateName = trpc.ops.account.updateOwnName.useMutation({
     onSuccess: async () => {
       toast.success("Nama akun berhasil diperbarui.");
@@ -86,7 +107,7 @@ export default function SettingsPage({ access, branches, defaultBranch, onDefaul
     <div className="mb-5"><div className="mb-1 text-[11px] font-bold uppercase tracking-[.16em] text-[#9b7854]">Preferensi pribadi</div><h1 className="font-serif text-2xl font-semibold tracking-[-.03em] text-[#1D4F51] sm:text-3xl">Pengaturan</h1><p className="mt-1 text-xs text-[#81877f] sm:text-sm">Kelola akun dan tampilan Secerca Ops Anda.</p></div>
 
     <Card title="Akun" detail="Nama ini digunakan di identitas aplikasi dan daftar tim. Email serta peran dikelola oleh pemilik/manajer.">
-      <div className="mb-5 flex items-center gap-3 rounded-xl bg-[#f4f2eb] p-3"><div className="grid h-10 w-10 place-items-center rounded-full bg-[#D4E6E4] text-[#366164]"><UserRound size={19}/></div><div className="min-w-0"><div className="truncate text-sm font-semibold text-[#3A6264]">{access.email || "Email tidak tersedia"}</div><div className="text-xs text-[#858b81]">{ROLE_LABELS[access.role] || access.role}</div></div></div>
+      <div className="mb-5 flex flex-wrap items-center gap-3 rounded-xl bg-[#f4f2eb] p-3">{access.avatarUrl ? <img src={access.avatarUrl} alt={access.name} className="h-12 w-12 shrink-0 rounded-full object-cover"/> : <div className="grid h-12 w-12 place-items-center rounded-full bg-[#D4E6E4] text-[#366164]"><UserRound size={20}/></div>}<div className="min-w-0 flex-1"><div className="truncate text-sm font-semibold text-[#3A6264]">{access.email || "Email tidak tersedia"}</div><div className="text-xs text-[#858b81]">{ROLE_LABELS[access.role] || access.role}</div></div><label className="cursor-pointer rounded-full border border-[#d9d3c7] bg-white px-3 py-2 text-xs font-semibold text-[#3A6264] hover:bg-[#f6f4ee]">{avatarBusy ? "Memproses…" : access.avatarUrl ? "Ganti foto" : "Unggah foto"}<input type="file" accept="image/*" className="hidden" disabled={avatarBusy} onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; void onPickAvatar(file); }}/></label>{access.avatarUrl && <button type="button" disabled={avatarBusy} onClick={() => updateAvatar.mutate({ avatarUrl: null })} className="rounded-full px-3 py-2 text-xs font-semibold text-[#9d5c50] hover:bg-white disabled:opacity-50">Hapus</button>}</div>
       <form onSubmit={submitName} className="flex flex-col gap-3 sm:flex-row sm:items-end"><Field label="Nama tampilan"><input className={inputClass} value={name} onChange={event => setName(event.target.value)} minLength={2} maxLength={160} autoComplete="name" required/></Field><SaveButton disabled={updateName.isPending || name.trim() === access.name}>{updateName.isPending ? "Menyimpan…" : "Simpan nama"}</SaveButton></form>
     </Card>
 

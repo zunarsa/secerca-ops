@@ -12,10 +12,11 @@ const email = z.string().trim().email().max(320).transform(v => v.toLowerCase())
 const role = z.enum(["manager", "shift_lead", "barista"]);
 const grants = z.array(z.enum(permissions));
 const password = z.string().min(8).max(128);
+const avatar = z.string().max(380_000).refine(v => /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/.test(v), "Format foto tidak didukung").nullable();
 const admin = (ctx: { user: { role: string }; access: { authorized: boolean } }) => {
   if (!ctx.access.authorized || ctx.user.role !== "admin") throw new TRPCError({ code: "FORBIDDEN" });
 };
-const fields = { name: z.string().trim().min(1).max(160), email, phone: z.string().max(50).nullable().optional(), role, permissions: grants, branchIds: z.array(id), allBranches: z.boolean() };
+const fields = { name: z.string().trim().min(1).max(160), email, phone: z.string().max(50).nullable().optional(), role, permissions: grants, branchIds: z.array(id), allBranches: z.boolean(), avatarUrl: avatar.optional() };
 const scopeValid = (all: boolean, ids: number[]) => { if (!all && !ids.length) throw new TRPCError({ code: "BAD_REQUEST", message: "Select at least one branch" }); };
 
 // Drizzle wraps the PostgreSQL error in a cause; only translate known email indexes.
@@ -45,7 +46,7 @@ export const employeesRouter = router({
     return ctx.db.transaction(async tx => {
       const existing = await tx.select({ id: users.id }).from(users).where(sql`lower(${users.email}) = ${input.email}`).limit(1);
       if (existing.length) throw new TRPCError({ code: "CONFLICT", message: "Email already in use" });
-      const [employee] = await tx.insert(employees).values({ name: input.name, email: input.email, phone: input.phone ?? null, role: input.role, permissions: JSON.stringify(input.permissions), allBranches: input.allBranches, branchId: input.allBranches ? null : input.branchIds[0] }).returning();
+      const [employee] = await tx.insert(employees).values({ name: input.name, email: input.email, phone: input.phone ?? null, role: input.role, permissions: JSON.stringify(input.permissions), allBranches: input.allBranches, branchId: input.allBranches ? null : input.branchIds[0], avatarUrl: input.avatarUrl ?? null }).returning();
       if (!input.allBranches) await tx.insert(employeeBranches).values([...new Set(input.branchIds)].map(branchId => ({ employeeId: employee.id, branchId })));
       const [user] = await tx.insert(users).values({ openId: randomUUID(), email: input.email, name: input.name, role: "user", loginMethod: "local" }).returning();
       await tx.insert(localCredentials).values({ userId: user.id, passwordHash: hashPassword(input.password) });
@@ -68,7 +69,7 @@ export const employeesRouter = router({
       const ids = input.branchIds ?? [...new Set([...links.map(l => l.branchId), ...(employee.branchId ? [employee.branchId] : [])])];
       const all = input.allBranches ?? employee.allBranches;
       scopeValid(all, ids);
-      const [updated] = await tx.update(employees).set({ name: input.name, email: input.email, phone: input.phone, role: input.role, active: input.active, permissions: input.permissions && JSON.stringify(input.permissions), allBranches: all, branchId: all ? null : ids[0] }).where(eq(employees.id, employee.id)).returning();
+      const [updated] = await tx.update(employees).set({ name: input.name, email: input.email, phone: input.phone, role: input.role, active: input.active, permissions: input.permissions && JSON.stringify(input.permissions), allBranches: all, branchId: all ? null : ids[0], avatarUrl: input.avatarUrl }).where(eq(employees.id, employee.id)).returning();
       if (input.branchIds !== undefined || input.allBranches !== undefined) {
         await tx.delete(employeeBranches).where(eq(employeeBranches.employeeId, employee.id));
         if (!all) await tx.insert(employeeBranches).values([...new Set(ids)].map(branchId => ({ employeeId: employee.id, branchId })));
@@ -102,5 +103,18 @@ export const accountRouter = router({
       if (ctx.access.employeeId !== null) await tx.update(employees).set({ name: input.name }).where(eq(employees.id, ctx.access.employeeId));
     });
     return { success: true };
+  }),
+  updateOwnAvatar: protectedProcedure.input(z.object({ avatarUrl: avatar }).strict()).mutation(async ({ ctx, input }) => {
+    if (!ctx.access.authorized) throw new TRPCError({ code: "FORBIDDEN" });
+    let employeeId = ctx.access.employeeId;
+    if (employeeId === null) {
+      const email = ctx.user.email?.trim().toLowerCase();
+      const matches = email ? await ctx.db.select({ id: employees.id }).from(employees).where(and(sql`lower(${employees.email}) = ${email}`, isNull(employees.deletedAt))).limit(2) : [];
+      if (matches.length !== 1) throw new TRPCError({ code: "NOT_FOUND", message: "Profil karyawan tidak ditemukan untuk akun ini" });
+      employeeId = matches[0].id;
+    }
+    const [updated] = await ctx.db.update(employees).set({ avatarUrl: input.avatarUrl }).where(eq(employees.id, employeeId)).returning({ id: employees.id });
+    if (!updated) throw new TRPCError({ code: "NOT_FOUND" });
+    return { success: true, avatarUrl: input.avatarUrl };
   }),
 });
