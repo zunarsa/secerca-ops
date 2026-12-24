@@ -153,7 +153,7 @@ def cmd_apply():
         else:
             new_rule = {
                 "action": "execute",
-                "action_parameters": {"id": "efb7b8c949ac4650a09736fc376e9aee"},
+                "action_parameters": {"id": "77454fe2d30c4220b5701f6fdfb893ba"},
                 "expression": "true",
                 "description": "Cloudflare Free Managed Ruleset",
                 "enabled": True,

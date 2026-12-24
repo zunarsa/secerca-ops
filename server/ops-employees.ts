@@ -58,6 +58,11 @@ export const employeesRouter = router({
     return ctx.db.transaction(async tx => {
       const [employee] = await tx.select().from(employees).where(and(eq(employees.id, input.id), isNull(employees.deletedAt))).for("update");
       if (!employee) throw new TRPCError({ code: "NOT_FOUND" });
+      const photoOnly = Object.keys(input).every(key => key === "id" || key === "avatarUrl");
+      if (photoOnly) {
+        const [photo] = await tx.update(employees).set({ avatarUrl: input.avatarUrl }).where(eq(employees.id, employee.id)).returning();
+        return photo;
+      }
       const linked = await tx.select().from(users).where(sql`lower(${users.email}) = ${employee.email.toLowerCase()}`).for("update");
       if (linked.length !== 1 || linked[0].role !== "user" || linked[0].id === ctx.user.id) throw new TRPCError({ code: "FORBIDDEN", message: "Account identity is ambiguous or protected" });
       const user = linked[0];
