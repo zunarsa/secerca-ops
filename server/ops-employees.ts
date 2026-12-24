@@ -64,8 +64,11 @@ export const employeesRouter = router({
         return photo;
       }
       const linked = await tx.select().from(users).where(sql`lower(${users.email}) = ${employee.email.toLowerCase()}`).for("update");
-      if (linked.length !== 1 || linked[0].role !== "user" || linked[0].id === ctx.user.id) throw new TRPCError({ code: "FORBIDDEN", message: "Account identity is ambiguous or protected" });
-      const user = linked[0];
+      if (linked.length > 1) throw new TRPCError({ code: "FORBIDDEN", message: "Account identity is ambiguous" });
+      // Employees imported from the legacy app have no account row yet; adopt them on first edit.
+      let user = linked[0];
+      if (user && (user.role !== "user" || user.id === ctx.user.id)) throw new TRPCError({ code: "FORBIDDEN", message: "Account identity is ambiguous or protected" });
+      if (!user) [user] = await tx.insert(users).values({ openId: randomUUID(), email: employee.email.toLowerCase(), name: input.name ?? employee.name, role: "user", loginMethod: "local" }).returning();
       if (input.email && input.email !== employee.email.toLowerCase()) {
         const conflicts = await tx.select({ id: users.id }).from(users).where(sql`lower(${users.email}) = ${input.email}`).limit(1);
         if (conflicts.length) throw new TRPCError({ code: "CONFLICT" });
@@ -91,9 +94,11 @@ export const employeesRouter = router({
       const [employee] = await tx.select().from(employees).where(and(eq(employees.id, input.id), isNull(employees.deletedAt))).for("update");
       if (!employee) throw new TRPCError({ code: "NOT_FOUND" });
       const linked = await tx.select().from(users).where(sql`lower(${users.email}) = ${employee.email.toLowerCase()}`).for("update");
-      if (linked.length !== 1 || linked[0].role !== "user" || linked[0].id === ctx.user.id) throw new TRPCError({ code: "FORBIDDEN" });
-      await tx.delete(localSessions).where(eq(localSessions.userId, linked[0].id));
-      await tx.delete(localCredentials).where(eq(localCredentials.userId, linked[0].id));
+      if (linked.length > 1 || (linked[0] && (linked[0].role !== "user" || linked[0].id === ctx.user.id))) throw new TRPCError({ code: "FORBIDDEN" });
+      if (linked[0]) {
+        await tx.delete(localSessions).where(eq(localSessions.userId, linked[0].id));
+        await tx.delete(localCredentials).where(eq(localCredentials.userId, linked[0].id));
+      }
       await tx.update(employees).set({ active: false, deletedAt: new Date() }).where(eq(employees.id, employee.id));
       return { success: true };
     });
