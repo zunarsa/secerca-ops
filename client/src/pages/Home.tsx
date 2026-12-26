@@ -263,7 +263,7 @@ function DashboardPage({ branchId, branchName }: { branchId?: number; branchName
   const monthRange = monthDateRange(selectedMonth);
   const range = mode === "month" ? monthRange : customRange;
   const rangeIsValid = isValidDateRange(range.startDate, range.endDate);
-  const query = trpc.ops.dashboard.summary.useQuery({ ...range, branchId }, { enabled: rangeIsValid, refetchInterval: 10_000, refetchOnWindowFocus: true });
+  const query = trpc.ops.dashboard.summary.useQuery({ ...range, branchId }, { enabled: rangeIsValid, staleTime: 15_000, refetchInterval: 30_000, refetchOnWindowFocus: true });
   const data = query.data;
   const periodLabel = mode === "month" ? monthLabel(selectedMonth) : `${shortDate(range.startDate)} – ${shortDate(range.endDate)}`;
   const exportDashboard = async () => {
@@ -406,7 +406,7 @@ function InventoryPage({ date, branchId, branches, invalidate, onDirtyChange }: 
   useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
   useEffect(() => { if (branchId) setLocalBranch(branchId); else if (!localBranch && branches[0]) setLocalBranch(branches[0].id); }, [branchId, branches, localBranch]);
   useEffect(() => { setDrafts({}); setDirtyItems({}); setExpectedVersions({}); setConflictedItems({}); setEditingItemId(null); setEditingName(""); setEditingDescription(""); setEditingUnit("pcs"); }, [date, localBranch]);
-  const query = trpc.ops.inventory.list.useQuery(localBranch ? { date, branchId: localBranch } : skipToken, { refetchInterval: 5_000, refetchOnWindowFocus: true });
+  const query = trpc.ops.inventory.list.useQuery(localBranch ? { date, branchId: localBranch } : skipToken, { staleTime: 5_000, refetchInterval: Object.values(dirtyItems).some(Boolean) ? false : 10_000, refetchOnWindowFocus: true });
   useEffect(() => {
     if (!query.data) return;
     setDrafts(current => {

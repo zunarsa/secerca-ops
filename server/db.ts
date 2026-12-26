@@ -5,8 +5,13 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 const dbContext = new AsyncLocalStorage<NodePgDatabase>();
 
+// Cloudflare forbids reusing I/O objects across requests, so the pool is still
+// created per request; Hyperdrive owns the real connection pool to the origin.
+// `max` must stay above 1: handlers issue independent reads (dashboard fires
+// six, inventory two) and a single-connection pool serialises them, adding a
+// full origin round trip each.
 export async function withRequestDatabase<T>(connectionString: string, fn: () => T | Promise<T>): Promise<T> {
-  const pool = new Pool({ connectionString, max: 1 });
+  const pool = new Pool({ connectionString, max: 4 });
   try { return await dbContext.run(drizzle(pool), fn); }
   finally { await pool.end(); }
 }
