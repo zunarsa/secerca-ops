@@ -152,7 +152,7 @@ export default function Home() {
   const utils = trpc.useUtils();
   const accessQuery = trpc.ops.access.useQuery(undefined, { enabled: auth.isAuthenticated, retry: false, refetchOnWindowFocus: true });
   const access = accessQuery.data;
-  const branchQuery = trpc.ops.branches.list.useQuery(undefined, { enabled: Boolean(access?.authorized), staleTime: 5_000, refetchInterval: 15_000 });
+  const branchQuery = trpc.ops.branches.list.useQuery(undefined, { enabled: auth.isAuthenticated, staleTime: 60_000, refetchInterval: 15_000, retry: false });
   const branchList = branchQuery.data || [];
   const selectedBranchId = branchChoice === "all" ? undefined : Number(branchChoice);
   const currentBranch = branchList.find(branch => branch.id === selectedBranchId);
