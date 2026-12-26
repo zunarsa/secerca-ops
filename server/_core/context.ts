@@ -1,7 +1,7 @@
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { users, localSessions, employees, employeeBranches, type User } from "../../drizzle/schema";
 import { LOCAL_SESSION_COOKIE_NAME } from "../../shared/const";
-import { getDb } from "../db";
+import { fresh, getDb } from "../db";
 import { readCookie } from "./cookies";
 import { hashSessionToken } from "./password";
 import { getRuntimeEnv } from "./runtimeEnv";
@@ -16,20 +16,20 @@ export async function createContext({ req, resHeaders, ipAddress }: { req: Reque
   const token = readCookie(req, LOCAL_SESSION_COOKIE_NAME);
   if (!token || !/^[a-f0-9]{64}$/.test(token)) return base;
   const sessionTokenHash = hashSessionToken(token);
-  const [row] = await db.select({ user: users }).from(localSessions).innerJoin(users, eq(users.id, localSessions.userId)).where(and(eq(localSessions.tokenHash, sessionTokenHash), gt(localSessions.expiresAt, new Date()))).limit(1);
+  const [row] = await db.select({ user: users }).from(localSessions).innerJoin(users, eq(users.id, localSessions.userId)).where(and(eq(localSessions.tokenHash, sessionTokenHash), gt(localSessions.expiresAt, new Date()), fresh)).limit(1);
   if (!row) return base;
   const user = row.user;
   if (user.role === "admin") {
-    const [self] = user.email ? await db.select({ avatarUrl: employees.avatarUrl }).from(employees).where(and(sql`lower(${employees.email}) = ${user.email.trim().toLowerCase()}`, isNull(employees.deletedAt))).limit(1) : [];
+    const [self] = user.email ? await db.select({ avatarUrl: employees.avatarUrl }).from(employees).where(and(sql`lower(${employees.email}) = ${user.email.trim().toLowerCase()}`, isNull(employees.deletedAt), fresh)).limit(1) : [];
     return { ...base, user, sessionTokenHash, access: { authorized: true, employeeId: null, branchId: null, branchIds: null, permissions: [...permissions], role: "admin", name: user.name || user.email || "", avatarUrl: self?.avatarUrl ?? null } };
   }
   if (!user.email) return { ...base, user, sessionTokenHash };
-  const matches = await db.select().from(employees).where(and(sql`lower(${employees.email}) = ${user.email.trim().toLowerCase()}`, eq(employees.active, true), isNull(employees.deletedAt))).limit(2);
+  const matches = await db.select().from(employees).where(and(sql`lower(${employees.email}) = ${user.email.trim().toLowerCase()}`, eq(employees.active, true), isNull(employees.deletedAt), fresh)).limit(2);
   if (matches.length !== 1) return { ...base, user, sessionTokenHash };
   const employee = matches[0];
   let granted: string[] = [];
   try { const parsed: unknown = JSON.parse(employee.permissions); if (Array.isArray(parsed) && parsed.every(p => typeof p === "string" && permissions.includes(p as typeof permissions[number]))) granted = parsed; } catch { /* malformed grants deny */ }
-  const branches = await db.select({ id: employeeBranches.branchId }).from(employeeBranches).where(eq(employeeBranches.employeeId, employee.id));
+  const branches = await db.select({ id: employeeBranches.branchId }).from(employeeBranches).where(and(eq(employeeBranches.employeeId, employee.id), fresh));
   const ids = [...new Set([...branches.map(b => b.id), ...(employee.branchId ? [employee.branchId] : [])])];
   return { ...base, user, sessionTokenHash, access: { authorized: true, employeeId: employee.id, branchId: employee.branchId, branchIds: employee.allBranches ? null : ids, permissions: granted, role: employee.role, name: employee.name, avatarUrl: employee.avatarUrl ?? null } };
 }

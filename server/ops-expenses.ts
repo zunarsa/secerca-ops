@@ -4,6 +4,7 @@ import { z } from "zod";
 import { branches, expenses } from "../drizzle/schema";
 import type { Context } from "./_core/context";
 import { router, protectedProcedure, requirePermission, requireBranch } from "./_core/trpc";
+import { fresh } from "./db";
 import {
   DRIVE_CHUNK_BYTES,
   MAX_RECEIPT_BYTES as MAX_DRIVE_RECEIPT_BYTES,
@@ -142,7 +143,7 @@ const selection = { id: expenses.id, branchId: expenses.branchId, expenseDate: e
 async function listRows(ctx: Context, startDate: string, endDate: string, branchId?: number) {
   await requirePermission(ctx, "expenses");
   if (branchId !== undefined) await requireBranch(ctx, branchId);
-  const rows = await ctx.db.select(selection).from(expenses).leftJoin(branches, eq(expenses.branchId, branches.id)).where(and(gte(expenses.expenseDate, startDate), lte(expenses.expenseDate, endDate), branchId === undefined ? undefined : eq(expenses.branchId, branchId)));
+  const rows = await ctx.db.select(selection).from(expenses).leftJoin(branches, eq(expenses.branchId, branches.id)).where(and(gte(expenses.expenseDate, startDate), lte(expenses.expenseDate, endDate), branchId === undefined ? undefined : eq(expenses.branchId, branchId), fresh));
   if (branchId !== undefined) return rows;
   const allowed = await Promise.all(rows.map((row: { branchId: number | null }) => visible(ctx, row.branchId)));
   return rows.filter((_: unknown, index: number) => allowed[index]);

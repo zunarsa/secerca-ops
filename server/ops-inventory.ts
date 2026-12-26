@@ -2,6 +2,7 @@ import { TRPCError } from "@trpc/server";
 import { and, asc, desc, eq, gte, lt, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 import { inventoryItems, stockCounts } from "../drizzle/schema";
+import { fresh } from "./db";
 import { router, protectedProcedure, requirePermission, requireBranch } from "./_core/trpc";
 
 const id = z.number().int().positive();
@@ -19,8 +20,8 @@ const sameCurrent = (a: typeof stockCounts.$inferSelect | undefined, b: z.infer<
 export const inventoryRouter = router({
   list: protectedProcedure.input(z.object({ branchId: id, date })).query(async ({ ctx, input }) => {
     await requirePermission(ctx, "inventory"); await requireBranch(ctx, input.branchId);
-    const items = await ctx.db.select().from(inventoryItems).where(eq(inventoryItems.active, true)).orderBy(asc(inventoryItems.name));
-    const rows = await ctx.db.select().from(stockCounts).where(and(eq(stockCounts.branchId, input.branchId), lte(stockCounts.countDate, input.date))).orderBy(desc(stockCounts.countDate));
+    const items = await ctx.db.select().from(inventoryItems).where(and(eq(inventoryItems.active, true), fresh)).orderBy(asc(inventoryItems.name));
+    const rows = await ctx.db.select().from(stockCounts).where(and(eq(stockCounts.branchId, input.branchId), lte(stockCounts.countDate, input.date), fresh)).orderBy(desc(stockCounts.countDate));
     const current = new Map<number, typeof stockCounts.$inferSelect>(); const previous = new Map<number, typeof stockCounts.$inferSelect>();
     for (const row of rows) { if (row.countDate === input.date) current.set(row.itemId, row); else if (!previous.has(row.itemId)) previous.set(row.itemId, row); }
     return { inventoryWriteCapabilitiesVersion: 3 as const, items, counts: items.map(item => { const row = current.get(item.id); const old = previous.get(item.id); return { itemId: item.id, itemName: item.name, description: item.description, unit: item.unit, id: row?.id ?? null, openingStock: row?.openingStock ?? old?.quantity ?? "0", stockIn: row?.stockIn ?? "0", stockOut: row?.stockOut ?? "0", quantity: row?.quantity ?? null, note: row?.note ?? null, persistedOpeningStock: row?.openingStock ?? null, persistedStockIn: row?.stockIn ?? null, persistedStockOut: row?.stockOut ?? null, openingDate: old?.countDate ?? null, previousVersion: prior(old) }; }) };
@@ -60,6 +61,6 @@ export const inventoryRouter = router({
   }),
   exportRange: protectedProcedure.input(z.object({ branchId: id, startDate: date, endDate: date }).refine(v => { const span = Date.parse(`${v.endDate}T00:00:00Z`) - Date.parse(`${v.startDate}T00:00:00Z`); return span >= 0 && span < 366 * 86400000; }, "Invalid date range" )).query(async ({ ctx, input }) => {
     await requirePermission(ctx, "inventory"); await requireBranch(ctx, input.branchId);
-    return ctx.db.select({ itemId: stockCounts.itemId, itemName: inventoryItems.name, unit: inventoryItems.unit, countDate: stockCounts.countDate, openingStock: stockCounts.openingStock, stockIn: stockCounts.stockIn, quantity: stockCounts.quantity, stockOut: stockCounts.stockOut }).from(stockCounts).innerJoin(inventoryItems, eq(stockCounts.itemId, inventoryItems.id)).where(and(eq(stockCounts.branchId, input.branchId), gte(stockCounts.countDate, input.startDate), lte(stockCounts.countDate, input.endDate))).orderBy(asc(stockCounts.countDate), asc(inventoryItems.name));
+    return ctx.db.select({ itemId: stockCounts.itemId, itemName: inventoryItems.name, unit: inventoryItems.unit, countDate: stockCounts.countDate, openingStock: stockCounts.openingStock, stockIn: stockCounts.stockIn, quantity: stockCounts.quantity, stockOut: stockCounts.stockOut }).from(stockCounts).innerJoin(inventoryItems, eq(stockCounts.itemId, inventoryItems.id)).where(and(eq(stockCounts.branchId, input.branchId), gte(stockCounts.countDate, input.startDate), lte(stockCounts.countDate, input.endDate), fresh)).orderBy(asc(stockCounts.countDate), asc(inventoryItems.name));
   }),
 });

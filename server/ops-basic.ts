@@ -3,6 +3,7 @@ import { and, asc, desc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-
 import { z } from "zod";
 import { activity, attendance, branches, dailyTransactions, employees, expenses, stockCounts } from "../drizzle/schema";
 import { router, protectedProcedure, requirePermission, requireBranch } from "./_core/trpc";
+import { fresh } from "./db";
 
 const id = z.number().int().positive();
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => {
@@ -35,7 +36,7 @@ function actor(ctx: any) { return ctx.user.email || ctx.user.name || String(ctx.
 export const branchesRouter = router({
   list: protectedProcedure.query(async ({ ctx }) => {
     const filter = scope(ctx, branches.id);
-    return ctx.db.select().from(branches).where(and(eq(branches.active, true), filter)).orderBy(asc(branches.name));
+    return ctx.db.select().from(branches).where(and(eq(branches.active, true), filter, fresh)).orderBy(asc(branches.name));
   }),
   create: protectedProcedure.input(z.object({ name: z.string().trim().min(1).max(160), address: z.string().trim().nullable().optional() })).mutation(async ({ ctx, input }) => {
     requirePermission(ctx, "branches");
@@ -48,11 +49,11 @@ export const branchesRouter = router({
 export const attendanceRouter = router({
   list: protectedProcedure.input(day).query(async ({ ctx, input }) => {
     requirePermission(ctx, "attendance");
-    return ctx.db.select({ id: attendance.id, employeeId: attendance.employeeId, branchId: attendance.branchId, attendanceDate: attendance.attendanceDate, checkIn: attendance.checkIn, checkOut: attendance.checkOut, note: attendance.note, employeeName: employees.name, branchName: branches.name }).from(attendance).innerJoin(employees, eq(attendance.employeeId, employees.id)).innerJoin(branches, eq(attendance.branchId, branches.id)).where(and(eq(attendance.attendanceDate, input.date), scope(ctx, attendance.branchId, input.branchId))).orderBy(asc(attendance.checkIn));
+    return ctx.db.select({ id: attendance.id, employeeId: attendance.employeeId, branchId: attendance.branchId, attendanceDate: attendance.attendanceDate, checkIn: attendance.checkIn, checkOut: attendance.checkOut, note: attendance.note, employeeName: employees.name, branchName: branches.name }).from(attendance).innerJoin(employees, eq(attendance.employeeId, employees.id)).innerJoin(branches, eq(attendance.branchId, branches.id)).where(and(eq(attendance.attendanceDate, input.date), scope(ctx, attendance.branchId, input.branchId), fresh)).orderBy(asc(attendance.checkIn));
   }),
   exportRange: protectedProcedure.input(range).query(async ({ ctx, input }) => {
     requirePermission(ctx, "attendance");
-    return ctx.db.select({ id: attendance.id, employeeId: attendance.employeeId, branchId: attendance.branchId, attendanceDate: attendance.attendanceDate, checkIn: attendance.checkIn, checkOut: attendance.checkOut, note: attendance.note, employeeName: employees.name, branchName: branches.name }).from(attendance).innerJoin(employees, eq(attendance.employeeId, employees.id)).innerJoin(branches, eq(attendance.branchId, branches.id)).where(and(gte(attendance.attendanceDate, input.startDate), lte(attendance.attendanceDate, input.endDate), scope(ctx, attendance.branchId, input.branchId))).orderBy(asc(attendance.attendanceDate), asc(attendance.checkIn));
+    return ctx.db.select({ id: attendance.id, employeeId: attendance.employeeId, branchId: attendance.branchId, attendanceDate: attendance.attendanceDate, checkIn: attendance.checkIn, checkOut: attendance.checkOut, note: attendance.note, employeeName: employees.name, branchName: branches.name }).from(attendance).innerJoin(employees, eq(attendance.employeeId, employees.id)).innerJoin(branches, eq(attendance.branchId, branches.id)).where(and(gte(attendance.attendanceDate, input.startDate), lte(attendance.attendanceDate, input.endDate), scope(ctx, attendance.branchId, input.branchId), fresh)).orderBy(asc(attendance.attendanceDate), asc(attendance.checkIn));
   }),
   checkIn: protectedProcedure.input(z.object({ branchId: id })).mutation(async ({ ctx, input }) => {
     requirePermission(ctx, "attendance");
@@ -78,11 +79,11 @@ const transactionSelect = { version: dailyTransactions.version, id: dailyTransac
 export const transactionsRouter = router({
   list: protectedProcedure.input(day).query(async ({ ctx, input }) => {
     requirePermission(ctx, "transactions");
-    return ctx.db.select(transactionSelect).from(dailyTransactions).innerJoin(branches, eq(dailyTransactions.branchId, branches.id)).where(and(eq(dailyTransactions.transactionDate, input.date), scope(ctx, dailyTransactions.branchId, input.branchId))).orderBy(asc(branches.name));
+    return ctx.db.select(transactionSelect).from(dailyTransactions).innerJoin(branches, eq(dailyTransactions.branchId, branches.id)).where(and(eq(dailyTransactions.transactionDate, input.date), scope(ctx, dailyTransactions.branchId, input.branchId), fresh)).orderBy(asc(branches.name));
   }),
   exportRange: protectedProcedure.input(range).query(async ({ ctx, input }) => {
     requirePermission(ctx, "transactions");
-    return ctx.db.select(transactionSelect).from(dailyTransactions).innerJoin(branches, eq(dailyTransactions.branchId, branches.id)).where(and(gte(dailyTransactions.transactionDate, input.startDate), lte(dailyTransactions.transactionDate, input.endDate), scope(ctx, dailyTransactions.branchId, input.branchId))).orderBy(asc(dailyTransactions.transactionDate), asc(branches.name));
+    return ctx.db.select(transactionSelect).from(dailyTransactions).innerJoin(branches, eq(dailyTransactions.branchId, branches.id)).where(and(gte(dailyTransactions.transactionDate, input.startDate), lte(dailyTransactions.transactionDate, input.endDate), scope(ctx, dailyTransactions.branchId, input.branchId), fresh)).orderBy(asc(dailyTransactions.transactionDate), asc(branches.name));
   }),
   save: protectedProcedure.input(z.object({ branchId: id, date, cash: money, qris: money, ovo: money, shopeePay: money, gopay: money, orderCount: z.number().int().min(0).max(2147483647), note: z.string().nullable().optional(), expectedVersion: z.number().int().positive().max(2147483646).nullable() })).mutation(async ({ ctx, input }) => {
     requirePermission(ctx, "transactions");
@@ -101,12 +102,12 @@ export const dashboardRouter = router({
     requirePermission(ctx, "dashboard");
     const branchScope = (column: any, general = false) => scope(ctx, column, input.branchId, general);
     const [transactions, expenseRows, attendanceRows, stockRows, branchRows, activityRows] = await Promise.all([
-      ctx.db.select().from(dailyTransactions).where(and(gte(dailyTransactions.transactionDate, input.startDate), lte(dailyTransactions.transactionDate, input.endDate), branchScope(dailyTransactions.branchId))),
-      ctx.db.select().from(expenses).where(and(gte(expenses.expenseDate, input.startDate), lte(expenses.expenseDate, input.endDate), branchScope(expenses.branchId, true))),
-      ctx.db.select({ id: attendance.id }).from(attendance).where(and(gte(attendance.attendanceDate, input.startDate), lte(attendance.attendanceDate, input.endDate), branchScope(attendance.branchId))),
-      ctx.db.select({ itemId: stockCounts.itemId }).from(stockCounts).where(and(gte(stockCounts.countDate, input.startDate), lte(stockCounts.countDate, input.endDate), branchScope(stockCounts.branchId))),
-      ctx.db.select({ id: branches.id }).from(branches).where(and(eq(branches.active, true), branchScope(branches.id))),
-      ctx.db.select().from(activity).where(and(gte(activity.createdAt, new Date(`${input.startDate}T00:00:00+07:00`)), lte(activity.createdAt, new Date(`${input.endDate}T23:59:59.999+07:00`)), branchScope(activity.branchId, true))).orderBy(desc(activity.createdAt)),
+      ctx.db.select().from(dailyTransactions).where(and(gte(dailyTransactions.transactionDate, input.startDate), lte(dailyTransactions.transactionDate, input.endDate), branchScope(dailyTransactions.branchId), fresh)),
+      ctx.db.select().from(expenses).where(and(gte(expenses.expenseDate, input.startDate), lte(expenses.expenseDate, input.endDate), branchScope(expenses.branchId, true), fresh)),
+      ctx.db.select({ id: attendance.id }).from(attendance).where(and(gte(attendance.attendanceDate, input.startDate), lte(attendance.attendanceDate, input.endDate), branchScope(attendance.branchId), fresh)),
+      ctx.db.select({ itemId: stockCounts.itemId }).from(stockCounts).where(and(gte(stockCounts.countDate, input.startDate), lte(stockCounts.countDate, input.endDate), branchScope(stockCounts.branchId), fresh)),
+      ctx.db.select({ id: branches.id }).from(branches).where(and(eq(branches.active, true), branchScope(branches.id), fresh)),
+      ctx.db.select().from(activity).where(and(gte(activity.createdAt, new Date(`${input.startDate}T00:00:00+07:00`)), lte(activity.createdAt, new Date(`${input.endDate}T23:59:59.999+07:00`)), branchScope(activity.branchId, true), fresh)).orderBy(desc(activity.createdAt)),
     ]);
     const totals = { cash: 0, qris: 0, ovo: 0, shopeePay: 0, gopay: 0, total: 0, expenses: 0 };
     for (const row of transactions) for (const key of ["cash", "qris", "ovo", "shopeePay", "gopay"] as const) totals[key] += Number(row[key]);

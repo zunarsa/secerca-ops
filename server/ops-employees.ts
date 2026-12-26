@@ -6,6 +6,7 @@ import { branches, employeeBranches, employees, localCredentials, localSessions,
 import { permissions } from "./_core/context";
 import { hashPassword } from "./_core/password";
 import { protectedProcedure, router } from "./_core/trpc";
+import { fresh } from "./db";
 
 const id = z.number().int().positive();
 const email = z.string().trim().email().max(320).transform(v => v.toLowerCase());
@@ -37,8 +38,8 @@ function emailConflict(error: unknown): never {
 export const employeesRouter = router({
   list: protectedProcedure.query(async ({ ctx }) => {
     admin(ctx);
-    const rows = await ctx.db.select({ employee: employees, branchName: branches.name }).from(employees).leftJoin(branches, eq(employees.branchId, branches.id)).where(isNull(employees.deletedAt));
-    const links = await ctx.db.select().from(employeeBranches);
+    const rows = await ctx.db.select({ employee: employees, branchName: branches.name }).from(employees).leftJoin(branches, eq(employees.branchId, branches.id)).where(and(isNull(employees.deletedAt), fresh));
+    const links = await ctx.db.select().from(employeeBranches).where(fresh);
     return rows.map(({ employee, branchName }) => ({ ...employee, branchName, branchIds: [...new Set([...links.filter(l => l.employeeId === employee.id).map(l => l.branchId), ...(employee.branchId ? [employee.branchId] : [])])] }));
   }),
   create: protectedProcedure.input(z.object({ ...fields, password }).strict()).mutation(async ({ ctx, input }) => {
