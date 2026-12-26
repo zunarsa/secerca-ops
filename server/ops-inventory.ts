@@ -11,8 +11,9 @@ const amount = z.number().int().nonnegative().max(99999999999);
 const version = z.object({ id, openingStock: z.string(), stockIn: z.string(), stockOut: z.string(), quantity: z.string(), note: z.string().nullable() });
 const previousVersion = z.object({ id, countDate: date, quantity: z.string() });
 const itemDetails = { name: z.string().trim().min(1).max(160), description: z.string().trim().max(1000).optional(), unit: z.string().trim().min(1).max(40) };
+type StockRow = { id: number; itemId: number; countDate: string; openingStock: string; stockIn: string; stockOut: string; quantity: string; note: string | null };
 const conflict = () => new TRPCError({ code: "CONFLICT", message: "Data stok telah berubah. Muat ulang sebelum menyimpan." });
-const prior = (row: typeof stockCounts.$inferSelect | undefined) => row ? { id: row.id, countDate: row.countDate, quantity: row.quantity } : null;
+const prior = (row: StockRow | undefined) => row ? { id: row.id, countDate: row.countDate, quantity: row.quantity } : null;
 const numericEqual = (a: string, b: string) => Number(a) === Number(b);
 const samePrevious = (a: ReturnType<typeof prior>, b: z.infer<typeof previousVersion> | null) => a === null ? b === null : b !== null && a.id === b.id && a.countDate === b.countDate && numericEqual(a.quantity, b.quantity);
 const sameCurrent = (a: typeof stockCounts.$inferSelect | undefined, b: z.infer<typeof version> | null) => !a ? b === null : b !== null && a.id === b.id && numericEqual(a.openingStock, b.openingStock) && numericEqual(a.stockIn, b.stockIn) && numericEqual(a.stockOut, b.stockOut) && numericEqual(a.quantity, b.quantity) && a.note === b.note;
@@ -21,8 +22,20 @@ export const inventoryRouter = router({
   list: protectedProcedure.input(z.object({ branchId: id, date })).query(async ({ ctx, input }) => {
     await requirePermission(ctx, "inventory"); await requireBranch(ctx, input.branchId);
     const items = await ctx.db.select().from(inventoryItems).where(and(eq(inventoryItems.active, true), fresh)).orderBy(asc(inventoryItems.name));
-    const rows = await ctx.db.select().from(stockCounts).where(and(eq(stockCounts.branchId, input.branchId), lte(stockCounts.countDate, input.date), fresh)).orderBy(desc(stockCounts.countDate));
-    const current = new Map<number, typeof stockCounts.$inferSelect>(); const previous = new Map<number, typeof stockCounts.$inferSelect>();
+    // Only the row for `date` and the latest earlier row per item are used, so
+    // fetch at most two rows per item instead of the branch's whole history.
+    const ranked = await ctx.db.execute(sql`
+      select id, "itemId", "countDate", "openingStock", "stockIn", "stockOut", quantity, note
+      from (
+        select id, "itemId", "countDate", "openingStock", "stockIn", "stockOut", quantity, note,
+               row_number() over (partition by "itemId" order by "countDate" desc) as rn
+        from stock_counts
+        where "branchId" = ${input.branchId} and "countDate" <= ${input.date} and now() is not null
+      ) ranked
+      where rn <= 2
+    `);
+    const rows = (ranked as unknown as { rows: StockRow[] }).rows ?? (ranked as unknown as StockRow[]);
+    const current = new Map<number, StockRow>(); const previous = new Map<number, StockRow>();
     for (const row of rows) { if (row.countDate === input.date) current.set(row.itemId, row); else if (!previous.has(row.itemId)) previous.set(row.itemId, row); }
     return { inventoryWriteCapabilitiesVersion: 3 as const, items, counts: items.map(item => { const row = current.get(item.id); const old = previous.get(item.id); return { itemId: item.id, itemName: item.name, description: item.description, unit: item.unit, id: row?.id ?? null, openingStock: row?.openingStock ?? old?.quantity ?? "0", stockIn: row?.stockIn ?? "0", stockOut: row?.stockOut ?? "0", quantity: row?.quantity ?? null, note: row?.note ?? null, persistedOpeningStock: row?.openingStock ?? null, persistedStockIn: row?.stockIn ?? null, persistedStockOut: row?.stockOut ?? null, openingDate: old?.countDate ?? null, previousVersion: prior(old) }; }) };
   }),
