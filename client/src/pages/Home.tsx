@@ -152,7 +152,7 @@ export default function Home() {
   const utils = trpc.useUtils();
   const accessQuery = trpc.ops.access.useQuery(undefined, { enabled: auth.isAuthenticated, retry: false, refetchOnWindowFocus: true });
   const access = accessQuery.data;
-  const branchQuery = trpc.ops.branches.list.useQuery(undefined, { enabled: auth.isAuthenticated, staleTime: 60_000, refetchInterval: 15_000, retry: false });
+  const branchQuery = trpc.ops.branches.list.useQuery(undefined, { enabled: auth.isAuthenticated, staleTime: 60_000, retry: false });
   const branchList = branchQuery.data || [];
   const selectedBranchId = branchChoice === "all" ? undefined : Number(branchChoice);
   const currentBranch = branchList.find(branch => branch.id === selectedBranchId);
@@ -234,7 +234,7 @@ export default function Home() {
           {path === "/tim" && allowed.includes("employees") && <EmployeesPage branches={branchList} allowAllBranches={isAllBranches} canDeleteEmployees={access.role === "admin" || access.permissions.includes("deleteEmployees")} invalidate={invalidateOps}/>}
           {path === "/pengaturan" && access.permissions.length > 0 && <SettingsPage access={access} branches={branchList} defaultBranch={branchPreference} onDefaultBranchChange={updateBranchPreference} sidebarCollapsed={sidebarCollapsed} onSidebarCollapsedChange={updateSidebarMode}/>}
           {!visibleModules.some(module => module.href === path) && <Panel className="p-8"><p className="font-semibold">Fitur ini belum tersedia untuk hak akses Anda.</p></Panel>}
-          <footer className="mt-10 flex flex-wrap items-center justify-between gap-3 border-t border-[#EAECEF] pt-5 text-[11px] text-[#6B7280]"><span>Secerca Ops · Tumbuh Bersama</span><span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-gradient-to-br from-[#144A30] via-[#1F7A4C]"/> Data tersinkron otomatis setiap 10–15 detik</span></footer>
+          <footer className="mt-10 flex flex-wrap items-center justify-between gap-3 border-t border-[#EAECEF] pt-5 text-[11px] text-[#6B7280]"><span>Secerca Ops · Tumbuh Bersama</span><span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-gradient-to-br from-[#144A30] via-[#1F7A4C]"/> Data diperbarui saat aktivitas atau halaman dimuat ulang</span></footer>
         </div>
       </main>
     </div>
@@ -255,15 +255,15 @@ function DashboardPage({ branchId, branchName }: { branchId?: number; branchName
       const nextMonth = today().slice(0, 7);
       setCurrentMonth(previous => previous === nextMonth ? previous : nextMonth);
     };
-    const timer = window.setInterval(syncMonth, 60_000);
-    return () => window.clearInterval(timer);
+    window.addEventListener("focus", syncMonth);
+    return () => window.removeEventListener("focus", syncMonth);
   }, []);
   useEffect(() => { setSelectedMonth(currentMonth); }, [currentMonth]);
 
   const monthRange = monthDateRange(selectedMonth);
   const range = mode === "month" ? monthRange : customRange;
   const rangeIsValid = isValidDateRange(range.startDate, range.endDate);
-  const query = trpc.ops.dashboard.summary.useQuery({ ...range, branchId }, { enabled: rangeIsValid, staleTime: 15_000, refetchInterval: 30_000, refetchOnWindowFocus: true });
+  const query = trpc.ops.dashboard.summary.useQuery({ ...range, branchId }, { enabled: rangeIsValid, staleTime: 15_000, refetchOnWindowFocus: true });
   const data = query.data;
   const periodLabel = mode === "month" ? monthLabel(selectedMonth) : `${shortDate(range.startDate)} – ${shortDate(range.endDate)}`;
   const exportDashboard = async () => {
@@ -326,7 +326,7 @@ function DashboardPage({ branchId, branchName }: { branchId?: number; branchName
   </Panel>;
 
   const title = mode === "month" ? "Ringkasan bulanan" : "Ringkasan rentang waktu";
-  const titleBlock = <SectionTitle eyebrow="Pantauan operasional" title={title} detail={`${periodLabel} · ${branchName}`} action={<div className="flex flex-wrap items-center gap-2"><ExportButton onClick={() => void exportDashboard()} disabled={!data || query.isFetching || query.isError || !rangeIsValid}/><div className="flex items-center gap-2 rounded-full border border-[#CFE8D9] bg-[#F0FDF4] px-3 py-1.5 text-[11px] font-semibold text-[#1F7A4C]"><span className="h-2 w-2 animate-pulse rounded-full bg-[#1F7A4C] ring-4 ring-[#1F7A4C]/15"/> Live</div></div>}/>;
+  const titleBlock = <SectionTitle eyebrow="Pantauan operasional" title={title} detail={`${periodLabel} · ${branchName}`} action={<div className="flex flex-wrap items-center gap-2"><ExportButton onClick={() => void exportDashboard()} disabled={!data || query.isFetching || query.isError || !rangeIsValid}/><div className="flex items-center gap-2 rounded-full border border-[#CFE8D9] bg-[#F0FDF4] px-3 py-1.5 text-[11px] font-semibold text-[#1F7A4C]"><span className="h-2 w-2 animate-pulse rounded-full bg-[#1F7A4C] ring-4 ring-[#1F7A4C]/15"/> Ringkasan</div></div>}/>;
 
   if (!rangeIsValid) return <>{titleBlock}{periodControls}<Panel className="p-5 text-sm text-[#6B7280]">Pilih tanggal awal dan akhir yang valid; tanggal awal tidak boleh setelah tanggal akhir.</Panel></>;
   if (query.isLoading) return <>{titleBlock}{periodControls}<PageLoading/></>;
@@ -341,7 +341,7 @@ function DashboardPage({ branchId, branchName }: { branchId?: number; branchName
     </div>
     <div className="mt-5 grid gap-5 xl:grid-cols-[1.35fr_.9fr]">
       <Panel className="p-5 sm:p-6"><div className="mb-5 flex flex-wrap items-center justify-between gap-3"><div><div className="text-[11px] font-bold uppercase tracking-[.15em] text-[#1F7A4C]">Penerimaan</div><h2 className="mt-1 font-serif text-xl font-semibold text-[#111827]">Rincian pembayaran</h2></div><span className="rounded-full border border-[#EAECEF] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#6B7280]">{periodLabel}</span></div><div className="space-y-4">{payments.map(row => <div key={row.label}><div className="mb-1.5 flex items-center justify-between"><span className="text-sm text-[#657067]">{row.label}</span><span className="text-sm font-semibold tabular-nums text-[#1F7A4C]">{money(row.value)}</span></div><div className="h-2 overflow-hidden rounded-full bg-[#F1F3F3]"><div className={`h-full rounded-full transition-all duration-700 ${row.value ? "bg-gradient-to-r from-[#144A30] to-[#1F7A4C]" : "bg-transparent"}`} style={{ width: `${Math.max((row.value / max) * 100, row.value ? 5 : 0)}%` }}/></div></div>)}</div><div className="mt-6 rounded-2xl border border-[#D7EADF] bg-[#F0FDF4] p-4"><div className="flex flex-wrap items-end justify-between gap-3"><div><div className="text-xs font-medium text-[#6B7280]">Total penjualan periode</div><div className="mt-1 font-serif text-2xl font-semibold tabular-nums text-[#111827]">{money(data?.totals.total)}</div></div><div className="rounded-2xl bg-gradient-to-br from-[#144A30] to-[#1F7A4C] px-3.5 py-2 text-right shadow-[0_8px_16px_-10px_rgba(20,74,48,.7)]"><div className="text-[10px] font-semibold uppercase tracking-wide text-[#BFE0CD]">Setelah pengeluaran</div><div className="mt-0.5 text-sm font-bold tabular-nums text-white">{money((data?.totals.total || 0) - (data?.totals.expenses || 0))}</div></div></div></div></Panel>
-      <Panel className="p-5 sm:p-6"><div className="mb-4 flex items-center justify-between"><div><div className="text-[11px] font-bold uppercase tracking-[.15em] text-[#1F7A4C]">Aktivitas terbaru</div><h2 className="mt-1 font-serif text-xl font-semibold text-[#111827]">Catatan operasional</h2></div><Activity size={18} className="text-[#6B7280]"/></div>{data?.recentActivity.length ? <div className="space-y-0">{data.recentActivity.map((item, index) => <div key={item.id} className="flex gap-3 border-b border-[#F3F4F6] py-3 last:border-0"><div className={`mt-1 grid h-8 w-8 shrink-0 place-items-center rounded-full ${index % 3 === 0 ? "bg-[#F0FDF4] text-[#4A7577]" : index % 3 === 1 ? "bg-[#FFFFFF] text-[#1F7A4C]" : "bg-[#edf0f2] text-[#627d8e]"}`}><Check size={14}/></div><div className="min-w-0 flex-1"><div className="text-sm font-semibold text-[#374151]">{item.detail}</div><div className="mt-1 text-[11px] text-[#6B7280]">{item.actor} · {time(item.createdAt)}</div></div></div>)}</div> : <Empty title="Belum ada catatan aktivitas" detail="Aktivitas operasional akan muncul di sini."/>}<div className="mt-4 rounded-2xl bg-[#F5F7F6] p-3 text-xs leading-5 text-[#6B7280]">Catatan pada periode terpilih diperbarui otomatis.</div></Panel>
+      <Panel className="p-5 sm:p-6"><div className="mb-4 flex items-center justify-between"><div><div className="text-[11px] font-bold uppercase tracking-[.15em] text-[#1F7A4C]">Aktivitas terbaru</div><h2 className="mt-1 font-serif text-xl font-semibold text-[#111827]">Catatan operasional</h2></div><Activity size={18} className="text-[#6B7280]"/></div>{data?.recentActivity.length ? <div className="space-y-0">{data.recentActivity.map((item, index) => <div key={item.id} className="flex gap-3 border-b border-[#F3F4F6] py-3 last:border-0"><div className={`mt-1 grid h-8 w-8 shrink-0 place-items-center rounded-full ${index % 3 === 0 ? "bg-[#F0FDF4] text-[#4A7577]" : index % 3 === 1 ? "bg-[#FFFFFF] text-[#1F7A4C]" : "bg-[#edf0f2] text-[#627d8e]"}`}><Check size={14}/></div><div className="min-w-0 flex-1"><div className="text-sm font-semibold text-[#374151]">{item.detail}</div><div className="mt-1 text-[11px] text-[#6B7280]">{item.actor} · {time(item.createdAt)}</div></div></div>)}</div> : <Empty title="Belum ada catatan aktivitas" detail="Aktivitas operasional akan muncul di sini."/>}<div className="mt-4 rounded-2xl bg-[#F5F7F6] p-3 text-xs leading-5 text-[#6B7280]">Catatan diperbarui saat aktivitas atau halaman dimuat ulang.</div></Panel>
     </div>
     <div className="mt-5 grid gap-4 sm:grid-cols-2"><div className="flex min-w-0 items-center justify-between gap-3 rounded-2xl border border-[#EAECEF] bg-[#FFFFFF] p-5 shadow-[0_1px_2px_rgba(16,24,40,.04)]"><div className="min-w-0"><div className="text-xs font-medium text-[#6B7280]">Cabang terpantau</div><div className="mt-1.5 font-serif text-2xl font-semibold tabular-nums text-[#111827]">{data?.branchCount || 0}</div></div><span className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-[#EAECEF] text-[#1F7A4C]"><Store size={18}/></span></div><div className="flex min-w-0 items-center justify-between gap-3 rounded-2xl border border-[#EAECEF] bg-[#FFFFFF] p-5 shadow-[0_1px_2px_rgba(16,24,40,.04)]"><div className="min-w-0"><div className="text-xs font-medium text-[#6B7280]">Aktivitas periode</div><div className="mt-1.5 font-serif text-2xl font-semibold tabular-nums text-[#111827]">{data?.activityCount || 0}<span className="ml-2 text-sm font-normal text-[#6B7280]">catatan</span></div></div><span className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-[#EAECEF] text-[#1F7A4C]"><Activity size={18}/></span></div></div>
   </>;
@@ -354,7 +354,7 @@ function KpiCard({ label, value, note, icon, tone }: { label: string; value: str
 
 function AttendancePage({ date, branchId, branches, access, invalidate }: { date: string; branchId?: number; branches: Array<{id:number;name:string}>; access: AccessProfile; invalidate: () => Promise<void> }) {
   const utils = trpc.useUtils();
-  const query = trpc.ops.attendance.list.useQuery({ date, branchId }, { refetchInterval: 10_000 });
+  const query = trpc.ops.attendance.list.useQuery({ date, branchId }, {});
   const checkIn = trpc.ops.attendance.checkIn.useMutation({ onSuccess: async () => { toast.success("Absensi masuk tercatat"); await invalidate(); }, onError: error => toast.error(error.message) });
   const checkOut = trpc.ops.attendance.checkOut.useMutation({ onSuccess: async () => { toast.success("Absensi pulang tercatat"); await invalidate(); }, onError: error => toast.error(error.message) });
   const exportXlsxRange = async (startDate: string, endDate: string) => {
@@ -406,7 +406,7 @@ function InventoryPage({ date, branchId, branches, invalidate, onDirtyChange }: 
   useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
   useEffect(() => { if (branchId) setLocalBranch(branchId); else if (!localBranch && branches[0]) setLocalBranch(branches[0].id); }, [branchId, branches, localBranch]);
   useEffect(() => { setDrafts({}); setDirtyItems({}); setExpectedVersions({}); setConflictedItems({}); setEditingItemId(null); setEditingName(""); setEditingDescription(""); setEditingUnit("pcs"); }, [date, localBranch]);
-  const query = trpc.ops.inventory.list.useQuery(localBranch ? { date, branchId: localBranch } : skipToken, { staleTime: 5_000, refetchInterval: Object.values(dirtyItems).some(Boolean) ? false : 10_000, refetchOnWindowFocus: true });
+  const query = trpc.ops.inventory.list.useQuery(localBranch ? { date, branchId: localBranch } : skipToken, { staleTime: 5_000, refetchOnWindowFocus: true });
   useEffect(() => {
     if (!query.data) return;
     setDrafts(current => {
@@ -490,7 +490,7 @@ function InventoryPage({ date, branchId, branches, invalidate, onDirtyChange }: 
   const cancelItemEdit = () => { setEditingItemId(null); setEditingName(""); setEditingDescription(""); setEditingUnit("pcs"); };
   return <>
     <SectionTitle eyebrow="Kendali stok" title="Stock Opname harian" detail={`${shortDate(date)} · ${branchName}`} action={<div className="flex flex-wrap items-center gap-2">
-      <div aria-live="polite" className="inline-flex items-center gap-2 rounded-full bg-[#F0FDF4] px-3 py-2 text-[10px] font-semibold text-[#1F7A4C]"><span className={`h-1.5 w-1.5 rounded-full ${query.isError ? "bg-red-500" : "animate-pulse bg-gradient-to-br from-[#144A30] via-[#1F7A4C]"}`}/>{query.isError ? "Gagal sinkron" : query.isFetching ? "Sinkronisasi…" : `Live · ${lastSynced}`}</div>
+      <div aria-live="polite" className="inline-flex items-center gap-2 rounded-full bg-[#F0FDF4] px-3 py-2 text-[10px] font-semibold text-[#1F7A4C]"><span className={`h-1.5 w-1.5 rounded-full ${query.isError ? "bg-red-500" : "animate-pulse bg-gradient-to-br from-[#144A30] via-[#1F7A4C]"}`}/>{query.isError ? "Gagal sinkron" : query.isFetching ? "Sinkronisasi…" : `Terakhir diperbarui · ${lastSynced}`}</div>
       <button type="button" aria-label="Segarkan laporan Stock Opname" className="inline-flex items-center gap-1.5 rounded-full border border-[#EAECEF] bg-[#FFFFFF] px-3 py-2.5 text-xs font-semibold text-[#374151] hover:bg-[#F3F4F6] disabled:opacity-50" onClick={() => void query.refetch()} disabled={query.isFetching}><RefreshCw size={14} className={query.isFetching ? "animate-spin" : ""}/>Segarkan</button>
       <ExcelRangeExport defaultDate={date} disabled={hasUnsavedChanges || saveCount.isPending || query.isFetching} onExport={exportExcelRange}/>
     </div>}/>
@@ -514,7 +514,7 @@ function InventoryPage({ date, branchId, branches, invalidate, onDirtyChange }: 
       </form>
     </Panel>}
     <Panel className="p-5">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-serif text-xl font-semibold">Laporan stok live</h2><p className="mt-1 text-xs text-[#6B7280]">Data tersinkron otomatis setiap 5 detik dan setelah disimpan. Rumus otomatis: Stock Awal + Stock Masuk − Stock Akhir = Stock Keluar. Stock Awal dari hari sebelumnya tetap dapat disesuaikan.</p><p className="mt-1 text-xs text-[#6B7280]">Excel menampilkan satu baris per bahan baku dengan empat kolom untuk setiap tanggal (maksimal 366 hari per file); ekspor hanya tersedia setelah perubahan tersimpan.</p>{query.data && !inventoryWriteReady && <p role="status" className="mt-2 text-xs font-semibold text-amber-700">Versi server sedang diperbarui. Penyimpanan dan pengelolaan bahan baku sementara dinonaktifkan; muat ulang setelah pembaruan selesai.</p>}{hasUnsavedChanges && <p className="mt-2 text-xs font-semibold text-amber-700">Ada perubahan lokal yang belum disimpan.</p>}</div>{branches.length > 1 && !branchId && <select className={`${inputClass} w-auto min-w-[170px]`} value={localBranch} onChange={event => { const nextBranch = Number(event.target.value); if (hasUnsavedChanges && !window.confirm("Perubahan yang belum disimpan akan hilang. Lanjutkan pindah cabang?")) return; setLocalBranch(nextBranch); }}>{branches.map(branch => <option key={branch.id} value={branch.id}>{branch.name}</option>)}</select>}</div>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-serif text-xl font-semibold">Laporan stok</h2><p className="mt-1 text-xs text-[#6B7280]">Data diperbarui setelah disimpan atau saat disegarkan. Rumus otomatis: Stock Awal + Stock Masuk − Stock Akhir = Stock Keluar. Stock Awal dari hari sebelumnya tetap dapat disesuaikan.</p><p className="mt-1 text-xs text-[#6B7280]">Excel menampilkan satu baris per bahan baku dengan empat kolom untuk setiap tanggal (maksimal 366 hari per file); ekspor hanya tersedia setelah perubahan tersimpan.</p>{query.data && !inventoryWriteReady && <p role="status" className="mt-2 text-xs font-semibold text-amber-700">Versi server sedang diperbarui. Penyimpanan dan pengelolaan bahan baku sementara dinonaktifkan; muat ulang setelah pembaruan selesai.</p>}{hasUnsavedChanges && <p className="mt-2 text-xs font-semibold text-amber-700">Ada perubahan lokal yang belum disimpan.</p>}</div>{branches.length > 1 && !branchId && <select className={`${inputClass} w-auto min-w-[170px]`} value={localBranch} onChange={event => { const nextBranch = Number(event.target.value); if (hasUnsavedChanges && !window.confirm("Perubahan yang belum disimpan akan hilang. Lanjutkan pindah cabang?")) return; setLocalBranch(nextBranch); }}>{branches.map(branch => <option key={branch.id} value={branch.id}>{branch.name}</option>)}</select>}</div>
       {query.data?.items.length ? <div role="region" aria-label="Tabel Stock Opname" tabIndex={0} className="min-w-0 max-w-full overflow-x-auto overscroll-x-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F7A4C]"><table className="w-full min-w-[1180px] text-left text-sm"><thead><tr className="border-b border-[#EAECEF] text-[10px] uppercase tracking-wide text-[#6B7280]"><th className="px-3 py-3 font-semibold">Nama item</th><th className="px-3 py-3 font-semibold">Satuan</th><th className="px-3 py-3 font-semibold">Stok awal (dapat disesuaikan)</th><th className="px-3 py-3 font-semibold">Stok masuk</th><th className="px-3 py-3 font-semibold">Stok akhir (fisik)</th><th className="px-3 py-3 font-semibold">Stok keluar (otomatis)</th><th className="px-3 py-3 font-semibold">Catatan</th><th className="px-3 py-3"/></tr></thead>
         <tbody>{sortStockOpnameItems(query.data.counts, row => row.itemName).map(row => {
           const draft = drafts[row.itemId] || blankStockDraft();
@@ -548,7 +548,7 @@ function TransactionsPage({ date, branchId, branches, invalidate }: { date: stri
   const form = draft.form;
   const setForm = (update: (value: typeof form) => typeof form) => setDraft(value => ({ ...value, form: update(value.form), dirty: true }));
   useEffect(() => { if (branchId) setLocalBranch(branchId); else if (!localBranch && branches[0]) setLocalBranch(branches[0].id); }, [branchId, branches, localBranch]);
-  const query = trpc.ops.transactions.list.useQuery({ date, branchId: localBranch }, { enabled: Boolean(localBranch), refetchInterval: 15_000 });
+  const query = trpc.ops.transactions.list.useQuery({ date, branchId: localBranch }, { enabled: Boolean(localBranch) });
   const record = query.data?.[0];
   useEffect(() => { setDraft(emptyDraft()); setConflict(false); setDraftKey(currentKey); }, [currentKey]);
   useEffect(() => {
@@ -605,7 +605,7 @@ function ExpensesPage({ date, branchId, branches, allowGeneral, invalidate }: { 
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   useEffect(() => { if (branchId) setForm(value => ({ ...value, branchId: String(branchId) })); }, [branchId]);
-  const query = trpc.ops.expenses.list.useQuery({ date, branchId }, { refetchInterval: 15_000 });
+  const query = trpc.ops.expenses.list.useQuery({ date, branchId }, {});
   const receiptStorage = trpc.ops.expenses.receiptStorageInfo.useQuery(undefined, { retry: false });
   const receiptQuery = trpc.ops.expenses.receiptUrl.useQuery({ id: receiptId || 0 }, { enabled: Boolean(receiptId) });
   const create = trpc.ops.expenses.create.useMutation({ onSuccess: async () => { toast.success("Pengeluaran dan bukti tersimpan"); setForm(value => ({ ...value, description: "", amount: "", vendor: "" })); setFile(null); setUploadProgress(0); await invalidate(); }, onError: error => toast.error(error.message) });
@@ -769,7 +769,7 @@ function BranchesPage({ branches, invalidate }: { branches: Array<{id:number;nam
 }
 
 function EmployeesPage({ branches, allowAllBranches, canDeleteEmployees, invalidate }: { branches: Array<{id:number;name:string}>; allowAllBranches: boolean; canDeleteEmployees: boolean; invalidate: () => Promise<void> }) {
-  const query = trpc.ops.employees.list.useQuery(undefined, { refetchInterval: 20_000 });
+  const query = trpc.ops.employees.list.useQuery(undefined, {});
   const ownPasswordStatus = trpc.auth.localPasswordStatus.useQuery();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
